@@ -137,7 +137,7 @@ func TestProseOnlyOverflowRefusalFoldsAndReplays(t *testing.T) {
 	if !w.recoverContextOverflow(context.Background(), refused, prose) {
 		t.Fatal("a 400 over the window with no overflow code was not recovered")
 	}
-	if len(prov.Requests()) != 0 {
-		t.Fatalf("recovery made %d provider requests, want none: the fold is an archive", len(prov.Requests()))
+	if len(prov.Requests()) != 1 || !prov.Requests()[0].Summary {
+		t.Fatalf("recovery made %d provider requests, want one briefing call", len(prov.Requests()))
 	}
 }

@@ -1,19 +1,24 @@
 package agent
 
 import (
-	"context"
-
 	"reasonix/internal/contract/provider"
 )
 
-// foldSummary is what compaction reports about turning a fold into a digest.
-// It is populated even when the call fails, so telemetry still records how
-// large the attempt was and what its bounded retries cost.
+// foldSummary is what compaction reports about turning a fold into a briefing.
+// It is populated even when the call fails, so telemetry still records how large
+// the attempt was and what its retries cost.
 type foldSummary struct {
 	Text       string
 	Mode       string
 	FoldTokens int
 	Spans      int
+	// Calls and the token counts are what the briefing cost. They are what the
+	// receipt reports, and what tells a summarized fold from one the host had to
+	// install without a briefing.
+	Calls           int
+	RequestAttempts int
+	InputTokens     int
+	OutputTokens    int
 }
 
 // summaryInputTokens sizes messages as summarizer input in the real tokens
@@ -28,15 +33,4 @@ func (a *contextWindow) summaryInputTokens(msgs []provider.Message) int {
 	return a.estimatedPromptTokens([]provider.Message{{
 		Role: provider.RoleUser, Content: renderTranscript(msgs),
 	}})
-}
-
-// foldArchived writes the fold to its archive file. A failure to write it is
-// the fold's failure: nothing else stands in for the archive.
-func (a *contextWindow) foldArchived(ctx context.Context, trigger string, fold []provider.Message, instructions string, sourceTokens int) (foldSummary, CompactionTelemetry, error) {
-	res, err := a.foldToArchive(fold, instructions)
-	tele := compactionTelemetryFromSummary(trigger, a.cacheState(), sourceTokens, res)
-	if err != nil {
-		tele.Error = err.Error()
-	}
-	return res, tele, err
 }

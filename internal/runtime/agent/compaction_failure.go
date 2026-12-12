@@ -34,6 +34,12 @@ const (
 var (
 	errCompactionHookRefused  = errors.New("compaction extension refused the fold")
 	errProjectionNotPersisted = errors.New("projection could not be persisted")
+	// A briefing that could not be written. Each class is a sentinel so a
+	// receipt, a notice and the retry latch can tell a summarizer failure from a
+	// fold that was refused on its shape.
+	errSummaryFailed    = errors.New("compaction: the briefing call failed")
+	errSummaryTimeout   = errors.New("compaction: the briefing call timed out")
+	errSummaryNotDigest = errors.New("compaction: the reply was not a briefing")
 )
 
 func compactionHookRefusal(err error) error {
@@ -54,6 +60,12 @@ func compactionFailureCode(err error) CompactionNoopReason {
 		return rejected.code
 	case errors.Is(err, errCompressStaleContext):
 		return FailContextChanged
+	case errors.Is(err, errSummaryTimeout):
+		return FailSummaryTimeout
+	case errors.Is(err, errSummaryNotDigest):
+		return FailSummaryNotDigest
+	case errors.Is(err, errSummaryFailed):
+		return FailSummaryFailed
 	case errors.Is(err, errCompactionHookRefused):
 		return FailHookRefused
 	case errors.Is(err, errProjectionNotPersisted):

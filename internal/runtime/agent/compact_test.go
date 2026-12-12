@@ -40,10 +40,12 @@ func (f *fakeProvider) Name() string { return "fake" }
 // answer speaks the summary contract unless the test asks for the reply as
 // written.
 func (f *fakeProvider) answer(req provider.Request) string {
-	if f.verbatim {
+	if f.verbatim || !req.Summary {
 		return f.reply
 	}
-	return f.reply
+	// A briefing needs a heading; the test's own words stay inside it so a test
+	// that greps for them still finds them.
+	return "## Goal\n" + f.reply + "\n\n## Pending & next step\ncontinue"
 }
 
 func (f *fakeProvider) Stream(_ context.Context, req provider.Request) (<-chan provider.Chunk, error) {

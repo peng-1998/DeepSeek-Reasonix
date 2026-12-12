@@ -73,6 +73,13 @@ func (a *contextWindow) summaryProjectionState(commit summaryProjectionCommit) s
 		InputHash: commit.inputHash, OutputHash: commit.outputHash, InputTokens: commit.sourceTokens,
 		ResultTokens: commit.projectionTokens, SavedTokens: max(0, commit.sourceTokens-commit.projectionTokens),
 		SummaryHash: summaryHash, CacheBreak: true, CreatedAt: now,
+		// The briefing's own bill. A fold that installed a briefing is a summary;
+		// one the host degraded has no calls to report, and a reader tells them
+		// apart by this.
+		SummaryUsage: sessionstore.CompactionUsage{
+			Calls: commit.result.Calls, RequestAttempts: commit.result.RequestAttempts,
+			InputTokens: commit.result.InputTokens, OutputTokens: commit.result.OutputTokens,
+		},
 	}
 	// LastReceipt is authoritative; do not mirror last_trigger/last_mode/token
 	// counters or top-level blocked_* fields (stripped again on save).

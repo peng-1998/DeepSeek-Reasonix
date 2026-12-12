@@ -23,9 +23,11 @@ func carryingProjection(reqs []provider.Request) (carrying int) {
 	return carrying
 }
 
-// modelSwitchFixtureChars is the first-request size this fixture is padded to:
-// from 40500 to 48000 characters it folds three times before the switch, and
-// its first request is about 27200 unpadded, so either side has room to move.
+// modelSwitchFixtureChars is the first-request size this fixture is padded to.
+// With a 64K window and compact_ratio 0.5 the trigger is 32K tokens, so a
+// 44000-character first request starts well below it and a handful of bulk
+// turns crosses it; the fold leaves a briefing plus its verbatim tail, which
+// still fits the 32K checkpoint ceiling.
 const modelSwitchFixtureChars = 44000
 
 // A model switch rebuilds the controller on the same transcript. The projection
@@ -53,13 +55,13 @@ recent_keep = 2
 name = "model-a"
 kind = "boot-compaction-switch"
 model = "a"
-context_window = 32500
+context_window = 64000
 
 [[providers]]
 name = "model-b"
 kind = "boot-compaction-switch"
 model = "b"
-context_window = 32500
+context_window = 64000
 `)
 	}
 	configure("")
@@ -83,7 +85,7 @@ context_window = 32500
 	}
 	defer from.Close()
 	from.EnsureSessionPath()
-	for _, prompt := range []string{"start the task", "second", "keep going", "keep going", "keep going", "keep going", "keep going"} {
+	for _, prompt := range []string{"start the task", "second", "keep going", "keep going", "keep going", "keep going", "keep going", "keep going", "keep going"} {
 		if err := from.Run(context.Background(), prompt); err != nil {
 			t.Fatalf("Run(%q): %v", prompt, err)
 		}

@@ -102,8 +102,8 @@ func TestProviderReportedUsageTriggersFoldWhenLocalEstimateRunsLow(t *testing.T)
 		t.Fatal("setup: local estimate must still read low after the usage")
 	}
 	foldPass(t, a)
-	if archivedFolds(a) != 1 {
-		t.Fatalf("summary calls = %d; provider reported 92k against an 85k trigger and the fold did not run", archivedFolds(a))
+	if foldCalls(a) != 1 {
+		t.Fatalf("summary calls = %d; provider reported 92k against an 85k trigger and the fold did not run", foldCalls(a))
 	}
 }
 
@@ -111,8 +111,8 @@ func TestLocalEstimateAloneDoesNotFoldWithoutProviderUsage(t *testing.T) {
 	a, _ := newAnchorAgent(t)
 	sendWithUsage(t, a, nil)
 	foldPass(t, a)
-	if archivedFolds(a) != 0 {
-		t.Fatalf("summary calls = %d, want 0 with no reported usage", archivedFolds(a))
+	if foldCalls(a) != 0 {
+		t.Fatalf("summary calls = %d, want 0 with no reported usage", foldCalls(a))
 	}
 }
 
@@ -120,14 +120,14 @@ func TestProviderUsageBelowTriggerPlusGrowthFoldsOnlyOnceGrowthCrosses(t *testin
 	a, _ := newAnchorAgent(t)
 	sendWithUsage(t, a, &provider.Usage{PromptTokens: 80_000})
 	foldPass(t, a)
-	if archivedFolds(a) != 0 {
-		t.Fatalf("80k reported plus nothing new folded: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 0 {
+		t.Fatalf("80k reported plus nothing new folded: calls=%d", foldCalls(a))
 	}
 	grown := append(a.Session().Messages, provider.Message{Role: provider.RoleAssistant, Content: strings.Repeat("g", 30_000)})
 	a.Session().Messages = grown
 	foldPass(t, a)
-	if archivedFolds(a) != 1 {
-		t.Fatalf("80k reported plus ~7k new content must cross 85k: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 1 {
+		t.Fatalf("80k reported plus ~7k new content must cross 85k: calls=%d", foldCalls(a))
 	}
 }
 
@@ -135,8 +135,8 @@ func TestFoldInvalidatesReportedUsageUntilNextUsageArrives(t *testing.T) {
 	a, _ := newAnchorAgent(t)
 	sendWithUsage(t, a, &provider.Usage{PromptTokens: 92_000})
 	foldPass(t, a)
-	if archivedFolds(a) != 1 {
-		t.Fatalf("setup: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 1 {
+		t.Fatalf("setup: calls=%d", foldCalls(a))
 	}
 	visible := a.window().modelVisibleMessages()
 	if _, ok := a.window().providerReportedFloor(a.window().visibleRequestShape(visible), a.window().currentProjectionVersion()); ok {
@@ -144,8 +144,8 @@ func TestFoldInvalidatesReportedUsageUntilNextUsageArrives(t *testing.T) {
 	}
 	foldPass(t, a)
 	foldPass(t, a)
-	if archivedFolds(a) != 1 {
-		t.Fatalf("stale pre-fold usage re-triggered the fold: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 1 {
+		t.Fatalf("stale pre-fold usage re-triggered the fold: calls=%d", foldCalls(a))
 	}
 
 	sendWithUsage(t, a, &provider.Usage{PromptTokens: 30_000})
@@ -153,8 +153,8 @@ func TestFoldInvalidatesReportedUsageUntilNextUsageArrives(t *testing.T) {
 		t.Fatalf("post-fold usage did not re-anchor: floor=%d ok=%v", floor, ok)
 	}
 	foldPass(t, a)
-	if archivedFolds(a) != 1 {
-		t.Fatalf("a post-fold 30k folded again: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 1 {
+		t.Fatalf("a post-fold 30k folded again: calls=%d", foldCalls(a))
 	}
 }
 
@@ -168,8 +168,8 @@ func TestUnreliableUsageAnchorsNothing(t *testing.T) {
 			a, _ := newAnchorAgent(t)
 			sendWithUsage(t, a, usage)
 			foldPass(t, a)
-			if archivedFolds(a) != 0 {
-				t.Fatalf("folded on a usage that is not the provider's own count of our request: calls=%d", archivedFolds(a))
+			if foldCalls(a) != 0 {
+				t.Fatalf("folded on a usage that is not the provider's own count of our request: calls=%d", foldCalls(a))
 			}
 		})
 	}
@@ -179,8 +179,8 @@ func TestReportedUsageCountsCachedTokens(t *testing.T) {
 	a, _ := newAnchorAgent(t)
 	sendWithUsage(t, a, &provider.Usage{PromptTokens: 92_000, CacheHitTokens: 87_000, CacheMissTokens: 5_000})
 	foldPass(t, a)
-	if archivedFolds(a) != 1 {
-		t.Fatalf("cached tokens occupy the window and must count: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 1 {
+		t.Fatalf("cached tokens occupy the window and must count: calls=%d", foldCalls(a))
 	}
 }
 
@@ -188,8 +188,8 @@ func TestLatestAttemptUsageWinsOverBillableAggregate(t *testing.T) {
 	a, _ := newAnchorAgent(t)
 	sendWithUsage(t, a, &provider.Usage{PromptTokens: 200_000, ContextPromptTokens: 50_000})
 	foldPass(t, a)
-	if archivedFolds(a) != 0 {
-		t.Fatalf("a retry aggregate stood in for the last request's size: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 0 {
+		t.Fatalf("a retry aggregate stood in for the last request's size: calls=%d", foldCalls(a))
 	}
 }
 
@@ -198,8 +198,8 @@ func TestSetSessionDropsReportedUsage(t *testing.T) {
 	sendWithUsage(t, a, &provider.Usage{PromptTokens: 92_000})
 	a.SetSession(anchorSession(t))
 	foldPass(t, a)
-	if archivedFolds(a) != 0 {
-		t.Fatalf("usage of the replaced transcript survived the swap: calls=%d", archivedFolds(a))
+	if foldCalls(a) != 0 {
+		t.Fatalf("usage of the replaced transcript survived the swap: calls=%d", foldCalls(a))
 	}
 }
 
@@ -236,8 +236,8 @@ func TestUnfoldableReportedUsageDoesNotRepeatTheAttempt(t *testing.T) {
 		sendWithUsage(t, a, &provider.Usage{PromptTokens: 90_000})
 		foldPass(t, a)
 	}
-	if archivedFolds(a) != 0 {
-		t.Fatalf("summary calls = %d with nothing foldable", archivedFolds(a))
+	if foldCalls(a) != 0 {
+		t.Fatalf("summary calls = %d with nothing foldable", foldCalls(a))
 	}
 }
 
@@ -350,7 +350,7 @@ func TestGaugeAndFoldTriggerReadOnePressure(t *testing.T) {
 				t.Fatalf("gauge %d != the trigger's pressure %d", gauge, pressure)
 			}
 			foldPass(t, a)
-			if folded := archivedFolds(a) == 1; folded != tc.fold {
+			if folded := foldCalls(a) == 1; folded != tc.fold {
 				t.Fatalf("folded=%v at pressure %d against a line of %d, want %v", folded, pressure, a.CompactTrigger(), tc.fold)
 			}
 			if tc.fold != (pressure >= a.CompactTrigger()) {

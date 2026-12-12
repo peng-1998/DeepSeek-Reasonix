@@ -8,6 +8,7 @@ package testutil
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 
 	"reasonix/internal/contract/provider"
@@ -53,7 +54,15 @@ type MockProvider struct {
 	script []Turn
 	seen   int
 	reqs   []provider.Request
+	// SummaryReply answers a compaction request. Empty uses
+	// DefaultSummaryReply, so a script that describes only turns does not have to
+	// describe the folds between them; a test about a failed or malformed
+	// briefing sets its own words here.
+	SummaryReply string
 }
+
+// DefaultSummaryReply is a briefing shape the fold accepts.
+const DefaultSummaryReply = "## Goal\n(mock briefing)\n\n## Pending & next step\ncontinue"
 
 // NewMock creates a MockProvider. The turns argument is the script; each
 // Stream call consumes one Turn. Extra calls after the script are exhausted
@@ -75,6 +84,21 @@ func (p *MockProvider) Stream(ctx context.Context, req provider.Request) (<-chan
 
 	p.mu.Lock()
 	p.reqs = append(p.reqs, req)
+	if req.Summary {
+		// A compaction call is not one of the scripted turns: it happens between
+		// them, and a test that scripts three turns should not have to script the
+		// fold that lands after the second.
+		text := p.SummaryReply
+		if strings.TrimSpace(text) == "" {
+			text = DefaultSummaryReply
+		}
+		p.mu.Unlock()
+		ch := make(chan provider.Chunk, 2)
+		ch <- provider.Chunk{Type: provider.ChunkText, Text: text}
+		ch <- provider.Chunk{Type: provider.ChunkDone}
+		close(ch)
+		return ch, nil
+	}
 	if p.seen >= len(p.script) {
 		p.mu.Unlock()
 		return nil, fmt.Errorf("MockProvider[%s]: no scripted turn %d (have %d turns)", p.name, p.seen, len(p.script))

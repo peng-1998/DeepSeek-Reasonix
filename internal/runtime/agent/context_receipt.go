@@ -86,7 +86,11 @@ func (a *contextWindow) contextMaintenanceBlocked(inputHash string, tokens int, 
 		}
 		return false, ""
 	}
-	if overflow && (transientSummaryFailure(r.Code) || retriesOnGrowth(r.Code) && r.InputHash != inputHash) {
+	// Overflow is a fresh provider refusal, so a failure growth releases is
+	// retried once for the new input. An unchanged input is not: the same
+	// briefing call would fail the same way, and paying for it every round is
+	// what this latch exists to stop.
+	if overflow && (transientSummaryFailure(r.Code) || retriesOnGrowth(r.Code)) && r.InputHash != inputHash {
 		return false, ""
 	}
 	if !a.blockedReceiptHolds(r, tokens) {
@@ -95,6 +99,7 @@ func (a *contextWindow) contextMaintenanceBlocked(inputHash string, tokens int, 
 	return true, firstNonEmpty(a.sess.win.compactionState.BlockedReason, r.Reason)
 }
 
+// emitContextMaintenance publishes a maintenance receipt.
 func (a *contextWindow) emitContextMaintenance(r *sessionstore.ContextMaintenanceReceipt) {
 	if a == nil || r == nil || a.svc.sink == nil {
 		return

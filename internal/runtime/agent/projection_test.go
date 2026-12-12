@@ -188,8 +188,10 @@ func TestCompactToProjectionLeavesCanonicalIntact(t *testing.T) {
 	if len(visible) == len(before) {
 		t.Fatal("model-visible still full canonical")
 	}
-	if len(fp.got) != 0 {
-		t.Fatalf("the fold made %d provider request(s); it archives instead", len(fp.got))
+	// The fold asks the model for one briefing, and that is the only call it
+	// makes: the canonical transcript is never rewritten.
+	if len(fp.got) == 0 {
+		t.Fatal("the fold made no briefing call")
 	}
 }
 

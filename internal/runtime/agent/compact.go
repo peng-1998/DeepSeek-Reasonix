@@ -25,6 +25,18 @@ const (
 	refoldMinTokensRatio       = 0.10 // recent verbatim tail as a fraction of the window
 	minRefoldTokens            = 32 * 1024
 	maxRefoldTokens            = 96 * 1024
+	// The tail a fold leaves verbatim is what the model resumes from: without
+	// it a fold hands back a digest and nothing it was just doing. 5% of a
+	// million-token window is ~50K, enough for several tool turns, and after
+	// the fold the [system + digest + tail] prefix is stable, so the tail is
+	// paid for once and cached from then on. Bounded by the trigger so a small
+	// window keeps a proportional, not an absolute, tail.
+	tailBudgetRatio  = 0.05
+	minTailTokens    = 8 * 1024
+	maxTailTokens    = 64 * 1024
+	digestMaxTokens  = 64 * 1024
+	digestMergeRatio = 0.5
+	minDigestTokens  = 8 * 1024
 	exceptionalMinSavingsRatio = 0.25 // when fixed prefix alone exceeds 50%, require at least this savings
 	minCompactMessages         = 2    // skip compaction below this many compactable messages
 	fallbackTokPerChar         = 0.25 // ~4 chars/token, used before any usage is available to calibrate
@@ -354,11 +366,88 @@ func toolCallIDs(m provider.Message) map[string]bool {
 	return ids
 }
 
-// planCompaction returns [head:start] to fold: everything after the system
-// prompt. The caller trims it to the closed prefix of an active turn.
-func (a *contextWindow) planCompaction(msgs []provider.Message, min int, _ bool) (head, start int, ok bool) {
+// tailBudget is how much recent history a fold leaves verbatim. It is capped
+// at half the trigger: a tail that reaches the boundary leaves nothing to
+// fold, and the user's threshold owns when maintenance happens.
+func (a *contextWindow) tailBudget() int {
+	window := a.effectiveContextWindow()
+	if window <= 0 {
+		return minTailTokens
+	}
+	n := int(float64(window) * tailBudgetRatio)
+	if n < minTailTokens {
+		n = minTailTokens
+	}
+	if n > maxTailTokens {
+		n = maxTailTokens
+	}
+	if half := window / 2; half > 0 && n > half {
+		n = half
+	}
+	if trigger := a.compactTrigger(); trigger > 0 && n > trigger/2 {
+		n = trigger / 2
+	}
+	// A tail that fills the acceptance ceiling leaves the candidate no room to
+	// land under it, and a rejected fold is worse than a smaller tail.
+	if ceiling := a.checkpointCeiling(); ceiling > 0 && n > ceiling/2 {
+		n = ceiling / 2
+	}
+	return max(1, n)
+}
+
+// foldSummaryReserve is what a fold must leave room for: the summary it installs
+// in place of the folded span. A fold whose savings cannot pay for that summary
+// frees nothing, so under hard pressure the tail yields this much room first.
+const foldSummaryReserve = 1024
+
+// tailStart is where a fold stops: the newest messages whose estimate fits the
+// tail budget, moved forward to a point no tool call is still open. A tail that
+// opened with a tool result whose call was folded would be a transcript the
+// provider refuses, so the boundary moves past the transaction instead.
+//
+// An empty tail is a legal answer: a newest message larger than the whole budget
+// cannot be a tail, and a fold that keeps it frees nothing.
+func (a *contextWindow) tailStart(msgs []provider.Message, head, budget int) int {
+	start := len(msgs)
+	used := 0
+	for i := len(msgs) - 1; i >= head; i-- {
+		// The budget is in provider tokens, so the walk is calibrated the same
+		// way; a fixed chars-per-token ratio would read a large-message session
+		// at a fraction of what the provider charged for it.
+		next := used + int(float64(msgChars(msgs[i]))*a.tokPerChar())
+		if next > budget {
+			break
+		}
+		used = next
+		start = i
+	}
+	for start < len(msgs) && !callsClosedBefore(msgs, start) {
+		start++
+	}
+	return start
+}
+
+// callsClosedBefore reports whether every tool call issued in msgs[:end] has its
+// result there too.
+func callsClosedBefore(msgs []provider.Message, end int) bool {
+	open := map[string]bool{}
+	for i := 0; i < end && i < len(msgs); i++ {
+		for _, call := range msgs[i].ToolCalls {
+			open[call.ID] = true
+		}
+		if msgs[i].Role == provider.RoleTool && msgs[i].ToolCallID != "" {
+			delete(open, msgs[i].ToolCallID)
+		}
+	}
+	return len(open) == 0
+}
+
+// planCompaction returns [head:start] to fold: everything after the pinned
+// prefix except the recent tail, kept within budget tokens. The caller trims the
+// result to the closed prefix of an active turn.
+func (a *contextWindow) planCompaction(msgs []provider.Message, min, budget int) (head, start int, ok bool) {
 	head = a.pinnedPrefixLen(msgs)
-	start = len(msgs)
+	start = a.tailStart(msgs, head, budget)
 	if start-head < min {
 		return head, start, false
 	}

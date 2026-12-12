@@ -40,18 +40,18 @@ func (p *promptSizeProvider) counts() (folded, mains int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, req := range p.mains {
-		if carriesArchivePointer(req) {
+		if carriesDigest(req) {
 			folded++
 		}
 	}
 	return folded, len(p.mains)
 }
 
-// carriesArchivePointer is whether a request already holds a fold: the earlier
-// conversation was moved to a file and a pointer stands in for it.
-func carriesArchivePointer(req provider.Request) bool {
+// carriesDigest is whether a request already holds a fold: the earlier
+// conversation was replaced by a model-written briefing.
+func carriesDigest(req provider.Request) bool {
 	for _, m := range req.Messages {
-		if strings.Contains(m.Content, "archived, not summarized") {
+		if strings.Contains(m.Content, "<compaction-summary>") {
 			return true
 		}
 	}
@@ -131,7 +131,7 @@ context_window = 100000
 }
 
 func TestEffectReportedUsageBelowTriggerLeavesContextAlone(t *testing.T) {
-	if _, second := foldsAfterTwoTurns(t, 60_000); carriesArchivePointer(second) {
+	if _, second := foldsAfterTwoTurns(t, 60_000); carriesDigest(second) {
 		t.Fatal("a fold reached the request with the provider reporting 60k of 100k")
 	}
 }
@@ -139,7 +139,7 @@ func TestEffectReportedUsageBelowTriggerLeavesContextAlone(t *testing.T) {
 // The control arm: the same run with the provider reporting more than the
 // trigger does fold, so the assertion above can fail.
 func TestEffectReportedUsageAboveTriggerFolds(t *testing.T) {
-	if _, second := foldsAfterTwoTurns(t, 95_000); !carriesArchivePointer(second) {
+	if _, second := foldsAfterTwoTurns(t, 95_000); !carriesDigest(second) {
 		t.Fatal("a provider reporting 95k of 100k left the context unfolded")
 	}
 }

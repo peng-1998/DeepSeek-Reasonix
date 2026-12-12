@@ -30,6 +30,19 @@ func requestChars(req provider.Request) int {
 	return total
 }
 
+// turnRequests drops the compaction calls a fold makes between turns: these
+// tests are about what the turn sent, not what the fold read.
+func turnRequests(reqs []provider.Request) []provider.Request {
+	out := make([]provider.Request, 0, len(reqs))
+	for _, req := range reqs {
+		if req.Summary {
+			continue
+		}
+		out = append(out, req)
+	}
+	return out
+}
+
 func TestContextWindowProbeBoundsWhatWasRejectedAndAccepted(t *testing.T) {
 	var probe contextWindowProbe
 	if got := probe.window(); got != 0 {
@@ -82,7 +95,7 @@ func TestContextOverflowRejectionFoldsAndReplays(t *testing.T) {
 	if err := a.Run(context.Background(), "continue"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	requests := prov.Requests()
+	requests := turnRequests(prov.Requests())
 	if len(requests) != 2 {
 		t.Fatalf("provider saw %d requests, want refused + replay", len(requests))
 	}
@@ -117,7 +130,7 @@ func TestContextOverflowProbesAnUndeclaredWindow(t *testing.T) {
 	if got := a.window().effectiveContextWindow(); got <= 0 {
 		t.Fatal("the refusal taught the agent nothing about the window")
 	}
-	requests := prov.Requests()
+	requests := turnRequests(prov.Requests())
 	if len(requests) != 2 {
 		t.Fatalf("provider saw %d requests, want refused + replay", len(requests))
 	}
@@ -162,7 +175,7 @@ func TestContextOverflowRecoveryIsOneShotPerRound(t *testing.T) {
 	if !provider.IsContextOverflow(err) {
 		t.Fatalf("Run error = %v, want the second rejection to end the turn", err)
 	}
-	if got := len(prov.Requests()); got != 2 {
+	if got := len(turnRequests(prov.Requests())); got != 2 {
 		t.Fatalf("provider saw %d requests, want refused + one replay", got)
 	}
 	if text := strings.TrimSpace(latestDigest(a.sess.win.compactionState.Projection.Messages)); text == "" {
@@ -198,7 +211,7 @@ func TestCodelessRejectionPastTheWindowWithItsCompletionFoldsAndReplays(t *testi
 	if err := a.Run(context.Background(), "continue"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got := len(prov.Requests()); got != 2 {
+	if got := len(turnRequests(prov.Requests())); got != 2 {
 		t.Fatalf("provider saw %d requests, want refused + replay", got)
 	}
 }
@@ -231,7 +244,7 @@ func TestCodelessRejectionOnASharedWindowFoldsAndReplays(t *testing.T) {
 	if err := a.Run(context.Background(), "continue"); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got := len(inner.Requests()); got != 2 {
+	if got := len(turnRequests(inner.Requests())); got != 2 {
 		t.Fatalf("provider saw %d requests, want refused + replay", got)
 	}
 }

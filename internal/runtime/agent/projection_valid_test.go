@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"path/filepath"
 	"reasonix/internal/state/sessionstore"
 	"strings"
@@ -215,9 +214,10 @@ func TestLoadProjectionSidecarDropsForeignCacheKey(t *testing.T) {
 	}
 }
 
-func TestForceThresholdNoopReturnsCompactionRequired(t *testing.T) {
-	// Huge tool result is entirely in the recent tail → no fold region, but
-	// estimate exceeds force; preflight must refuse (not mid-turn).
+// A huge tool result sitting in the retained tail used to leave nothing to fold
+// and the turn had to be refused. The tail yields under hard pressure now, so
+// the result is folded with the rest and the turn proceeds.
+func TestHugeTailResultIsFoldedUnderPressure(t *testing.T) {
 	huge := strings.Repeat("word ", 5000)
 	sess := &sessionstore.Session{Messages: []provider.Message{
 		{Role: provider.RoleSystem, Content: "sys"},
@@ -225,17 +225,16 @@ func TestForceThresholdNoopReturnsCompactionRequired(t *testing.T) {
 		{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{{ID: "1", Name: "read", Arguments: "{}"}}},
 		{Role: provider.RoleTool, ToolCallID: "1", Name: "read", Content: huge},
 	}}
-	a := New(&fakeProvider{reply: "unused"}, tool.NewRegistry(), sess, Options{
+	a := New(&fakeProvider{reply: "digest"}, tool.NewRegistry(), sess, Options{
 		ContextWindow: 200,
 		CompactRatio:  0.5,
 	}, event.Discard)
 
-	_, err := a.window().contextManager().Prepare(context.Background(), ContextPreparePolicy{Trigger: CompactionTriggerPressure})
-	if err == nil {
-		t.Fatal("expected ErrCompactionRequired when force threshold has no fold region")
+	if _, err := a.window().contextManager().Prepare(context.Background(), ContextPreparePolicy{Trigger: CompactionTriggerPressure}); err != nil {
+		t.Fatalf("Prepare = %v, want the tail to yield rather than refuse the turn", err)
 	}
-	if !errors.Is(err, ErrCompactionRequired) {
-		t.Fatalf("err = %v, want ErrCompactionRequired", err)
+	if len(a.sess.win.compactionState.Projection.Messages) == 0 {
+		t.Fatal("no projection was installed for the oversized tail")
 	}
 }
 

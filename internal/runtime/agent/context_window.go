@@ -23,6 +23,9 @@ type windowState struct {
 	compaction      compactionProgress
 	compactionState sessionstore.CompactionState
 	cacheState      string // legacy resume telemetry; never provider-visible
+	// foldCalls counts the summarizer requests this conversation has made, so the
+	// spend a fold bought is accountable without reading a provider sink.
+	foldCalls atomic.Int64
 	// checkpointState is rebound by preflight with path, so reset leaves it
 	// to its owner rather than blanking it.
 	checkpointState string // none|restored|applied; runtime-only
@@ -39,4 +42,5 @@ func (w *windowState) reset() {
 	w.cacheState = CacheStateUnknown
 	w.compactionMu.Unlock()
 	w.compaction.restart()
+	w.foldCalls.Store(0)
 }

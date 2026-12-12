@@ -18,8 +18,8 @@ import (
 const failedBatchReads = 6
 
 // failedBatchProvider works through several rounds, each one assistant turn that
-// reads a handful of files and runs a command that fails, then writes a digest
-// when asked to summarize.
+// reads a handful of files and runs a command that fails, then writes a briefing
+// when a fold asks for one.
 type failedBatchProvider struct {
 	mu     sync.Mutex
 	reqs   []provider.Request
@@ -31,6 +31,16 @@ func (p *failedBatchProvider) Name() string { return "boot-failed-batch" }
 func (p *failedBatchProvider) Stream(_ context.Context, req provider.Request) (<-chan provider.Chunk, error) {
 	p.mu.Lock()
 	p.reqs = append(p.reqs, req)
+	if req.Summary {
+		// A fold's briefing call is not one of the scripted tool rounds: answer
+		// it in place rather than consuming a round the fixture depends on.
+		p.mu.Unlock()
+		ch := make(chan provider.Chunk, 2)
+		ch <- provider.Chunk{Type: provider.ChunkText, Text: "## Summary\nreads and a failing check were folded"}
+		ch <- provider.Chunk{Type: provider.ChunkDone}
+		close(ch)
+		return ch, nil
+	}
 	round := p.rounds
 	p.rounds++
 	p.mu.Unlock()

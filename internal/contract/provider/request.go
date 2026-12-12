@@ -14,6 +14,11 @@ type Request struct {
 	// Mode is the session's model mode id. An adapter sends only a mode its
 	// config declared for this endpoint, so an unknown one reaches no wire.
 	Mode string `json:"Mode,omitempty"`
+	// Summary marks a compaction request: one tool-free, low-effort call that
+	// writes the briefing for history being folded. Adapters ignore it; providers
+	// and test doubles use it to tell that call apart from a turn, because it
+	// carries no tools and must not be answered as one.
+	Summary bool `json:"Summary,omitempty"`
 }
 
 // ResponseFormat asks a provider to constrain its output shape.

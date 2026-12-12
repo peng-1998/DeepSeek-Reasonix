@@ -194,11 +194,9 @@ func (a *contextWindow) compressVisibleRange(
 		return result, nil
 	}
 
-	res, err := a.foldToArchive(prepared.fold, prepared.instructions)
+	res, tele, err := a.foldDigested(ctx, trigger, prepared.fold, prepared.instructions, result.SourceTokens, false)
 	summary := res.Text
-	tele := compactionTelemetryFromSummary(trigger, a.cacheState(), result.SourceTokens, res)
 	if err != nil {
-		tele.Error = err.Error()
 		a.emitCompactionTelemetry(tele)
 		a.emitCompactionAborted(trigger, compactionFailureCode(err))
 		return tool.CompressResult{}, err
@@ -401,7 +399,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 	if !scope.ignoreEconomics && stateSnapshot.LastReceipt != nil && stateSnapshot.LastReceipt.Status == "applied" && stateSnapshot.LastReceipt.Action == "summary" && stateSnapshot.LastReceipt.InputHash == viewInputHash {
 		return CompactionNoop, NoopInputUnchanged, nil
 	}
-	head, start, ok, planReason := a.planFoldRegion(msgs, scope.ignoreThreshold)
+	head, start, ok, planReason := a.planFoldRegion(msgs, fromProjection, mustFree)
 	if !ok {
 		return CompactionNoop, planReason, nil
 	}
@@ -450,7 +448,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 		return CompactionNoop, NoopFoldEmptyAfterHooks, nil
 	}
 
-	res, tele, err := a.foldArchived(ctx, trigger, fold, instructions, sourceTokens)
+	res, tele, err := a.foldDigested(ctx, trigger, fold, instructions, sourceTokens, mustFree)
 	if err != nil {
 		a.emitCompactionTelemetry(tele)
 		a.emitCompactionAborted(trigger, compactionFailureCode(err))
@@ -580,11 +578,41 @@ func (a *contextWindow) acceptCheckpointCandidate(trigger string, scope compacti
 	return nil
 }
 
-// planFoldRegion returns [head:start] to fold; force shrinks the recent tail.
-func (a *contextWindow) planFoldRegion(msgs []provider.Message, force bool) (head, start int, ok bool, reason CompactionNoopReason) {
-	head, start, ok = a.planCompaction(msgs, minCompactMessages, force)
+// planFoldRegion returns [head:start] to fold. folded says the view is already a
+// projection, so the tail may not shrink merely because a request was made;
+// mustFree marks a fold the turn cannot proceed without, which is the only case
+// that may fold the retained tail itself.
+func (a *contextWindow) planFoldRegion(msgs []provider.Message, folded, mustFree bool) (head, start int, ok bool, reason CompactionNoopReason) {
+	budget := a.tailBudget()
+	if !folded {
+		// A first fold of a short session under a large window has to leave
+		// something foldable, so the tail may not swallow the whole prompt.
+		if half := a.estimatedPromptTokens(msgs) / 2; half > 0 && budget > half {
+			budget = half
+		}
+	}
+	head, start, ok = a.planCompaction(msgs, minCompactMessages, budget)
 	if !ok {
-		head, start, ok = a.planCompaction(msgs, 1, force)
+		head, start, ok = a.planCompaction(msgs, 1, budget)
+	}
+	// Under hard pressure the tail yields to the summary the fold will install:
+	// a fold that cannot pay for its own summary frees nothing, and this turn
+	// cannot be sent without freeing something.
+	if mustFree {
+		source := a.estimatedPromptTokens(msgs)
+		prefix := a.estimatedPromptTokens(msgs[:head])
+		room := max(0, source-prefix-foldSummaryReserve)
+		if room < budget {
+			if h, s, settled := a.planCompaction(msgs, 1, room); settled {
+				head, start, ok = h, s, true
+			}
+		}
+	}
+	// Last resort: nothing outside the protected turn is kept verbatim, because
+	// a turn that cannot be sent is worse than one that resumes from its summary.
+	if !ok && mustFree {
+		head, start = a.pinnedPrefixLen(msgs), len(msgs)
+		ok = start-head >= 1
 	}
 	if !ok {
 		return head, start, false, NoopNoFoldableRegion

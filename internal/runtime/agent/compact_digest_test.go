@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,7 +13,7 @@ import (
 	"reasonix/internal/state/sessionstore"
 )
 
-func archiveAgent(t *testing.T, sess *sessionstore.Session, sink event.Sink) (*Agent, *countingProvider, string) {
+func digestAgent(t *testing.T, sess *sessionstore.Session, sink event.Sink) (*Agent, *countingProvider, string) {
 	t.Helper()
 	prov := &countingProvider{reply: "## Standing facts\n- a summarizer was asked"}
 	dir := testenv.TempDir(t)
@@ -26,10 +25,10 @@ func archiveAgent(t *testing.T, sess *sessionstore.Session, sink event.Sink) (*A
 	return a, prov, dir
 }
 
-// A fold is archived, not summarized: no summarizer request is made, the
-// folded span lands verbatim in a file beside the transcript, and what stays in
-// context is a pointer to it.
-func TestAnArchivedFoldMakesNoSummarizerCallAndPointsAtTheFile(t *testing.T) {
+// A fold asks the model for one briefing and installs it: no tools, the user's
+// focus in the instruction, and no archive file, because the transcript already
+// holds every original message.
+func TestAFoldAsksForOneBriefingAndInstallsIt(t *testing.T) {
 	sess := foldableSessionOverForce(60)
 	for i := range sess.Messages {
 		if sess.Messages[i].Role == provider.RoleAssistant {
@@ -37,7 +36,7 @@ func TestAnArchivedFoldMakesNoSummarizerCallAndPointsAtTheFile(t *testing.T) {
 		}
 	}
 	var done event.Compaction
-	a, prov, dir := archiveAgent(t, sess, event.FuncSink(func(e event.Event) {
+	a, prov, dir := digestAgent(t, sess, event.FuncSink(func(e event.Event) {
 		if e.Kind == event.CompactionDone {
 			done = e.Compaction
 		}
@@ -50,67 +49,62 @@ func TestAnArchivedFoldMakesNoSummarizerCallAndPointsAtTheFile(t *testing.T) {
 	if !verdict.Compacted() {
 		t.Fatalf("verdict = %+v, want a fold", verdict)
 	}
-	if len(prov.got) != 0 {
-		t.Fatalf("an archived fold made %d summarizer request(s)", len(prov.got))
+	if len(prov.got) != 1 {
+		t.Fatalf("the fold made %d provider requests, want exactly one briefing", len(prov.got))
+	}
+	req := prov.got[0]
+	if !req.Summary {
+		t.Fatal("the briefing request is not marked as a summary")
+	}
+	if len(req.Tools) != 0 {
+		t.Fatalf("the briefing request carried %d tool schemas, want none", len(req.Tools))
+	}
+	if system := req.Messages[0].Content; !strings.Contains(system, "the API contract") {
+		t.Fatalf("the summarizer never saw the requested focus:\n%.200q", system)
+	}
+	if !strings.Contains(req.Messages[1].Content, "keep the public API stable") {
+		t.Fatal("the briefing request did not carry the folded work")
 	}
 
-	pointer := done.Summary
-	if !strings.Contains(pointer, "archived, not summarized") || !strings.Contains(pointer, "read_file") {
-		t.Fatalf("the pointer does not tell the model to read the archive:\n%s", pointer)
-	}
-	if !strings.Contains(pointer, "the API contract") {
-		t.Fatalf("the pointer dropped the requested focus:\n%s", pointer)
-	}
-
-	files, err := filepath.Glob(filepath.Join(dir, "session.outputs", "fold-*.md"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("archive files = %v (%v), want exactly one beside the transcript", files, err)
-	}
-	if !strings.Contains(pointer, files[0]) {
-		t.Fatalf("the pointer does not name %s:\n%s", files[0], pointer)
-	}
-	body, err := os.ReadFile(files[0])
-	if err != nil || !strings.Contains(string(body), "decided: keep the public API stable") {
-		t.Fatalf("the archive does not hold the folded work verbatim (%v)", err)
-	}
 	visible := a.window().modelVisibleMessages()
-	if len(visible) >= len(sess.Messages) {
-		t.Fatalf("nothing left the context: %d visible of %d", len(visible), len(sess.Messages))
+	if len(visible) < 2 || !isCompactionSummary(visible[1]) {
+		t.Fatalf("visible[1] = %+v, want the installed briefing", visible)
 	}
-	for _, m := range visible {
-		if m.Role == provider.RoleSystem && strings.Contains(m.Content, "a summarizer was asked") {
-			t.Fatal("a summarizer digest reached the context")
-		}
+	if !strings.Contains(visible[1].Content, "a summarizer was asked") {
+		t.Fatalf("the briefing is not in the context:\n%.200q", visible[1].Content)
+	}
+	if !strings.Contains(done.Summary, "a summarizer was asked") {
+		t.Fatalf("CompactionDone carried %q, want the briefing", done.Summary)
+	}
+	if files, _ := filepath.Glob(filepath.Join(dir, "session.outputs", "*.md")); len(files) != 0 {
+		t.Fatalf("a fold wrote %v; the transcript is the only record", files)
 	}
 }
 
 // What the host keeps for display only never reaches the model, so it never
-// reaches the archive the model reads back either.
-func TestAnArchiveNeverHoldsLocalOnlyOutput(t *testing.T) {
+// reaches the briefing either.
+func TestDisplayOnlyOutputNeverReachesTheBriefing(t *testing.T) {
 	sess := foldableSessionOverForce(60)
 	local := provider.Message{Role: provider.RoleAssistant, Content: "local-only output that must stay out", LocalOnly: true}
 	sess.Messages = append(sess.Messages[:20], append([]provider.Message{local}, sess.Messages[20:]...)...)
-	a, _, _ := archiveAgent(t, sess, event.Discard)
+	a, prov, _ := digestAgent(t, sess, event.Discard)
 
 	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 		t.Fatalf("CompactNow: %v", err)
 	}
-	files, _ := filepath.Glob(filepath.Join(a.window().outputsDir(), "fold-*.md"))
-	if len(files) == 0 {
-		t.Fatal("no archive written")
+	if len(prov.got) == 0 {
+		t.Fatal("the fold made no briefing request")
 	}
-	for _, f := range files {
-		body, err := os.ReadFile(f)
-		if err != nil || strings.Contains(string(body), "local-only output that must stay out") {
-			t.Fatalf("the archive %s holds display-only output (%v)", f, err)
+	for _, m := range prov.got[0].Messages {
+		if strings.Contains(m.Content, "local-only output that must stay out") {
+			t.Fatalf("the briefing request carried display-only output:\n%.200q", m.Content)
 		}
 	}
 }
 
-// Nothing of the conversation is held back: after a fold between turns the
-// context is the system prompt and the one pointer, the first user turn, the
-// recent turns and the user's own words included, and the archive has them all.
-func TestAFoldRetainsNothingButThePointer(t *testing.T) {
+// A fold keeps the most recent turn verbatim and replaces everything older with
+// one briefing: the model resumes from what it was just doing.
+func TestAFoldKeepsTheRecentTailAndSummarizesTheRest(t *testing.T) {
 	sess := &sessionstore.Session{Messages: []provider.Message{
 		{Role: provider.RoleSystem, Content: "sys"},
 		{Role: provider.RoleUser, Content: "FIRST-TURN codeword blue-whale"},
@@ -120,28 +114,65 @@ func TestAFoldRetainsNothingButThePointer(t *testing.T) {
 		{Role: provider.RoleUser, Content: "LAST-TURN owner lin"},
 		{Role: provider.RoleAssistant, Content: "done " + strings.Repeat("filler ", 200)},
 	}}
-	a, _, dir := archiveAgent(t, sess, event.Discard)
+	a, _, _ := digestAgent(t, sess, event.Discard)
 	verdict, err := a.CompactNow(context.Background(), CompactRequest{})
 	if err != nil || !verdict.Compacted() {
 		t.Fatalf("CompactNow = %+v, %v; want a fold", verdict, err)
 	}
 	visible := a.window().modelVisibleMessages()
-	if len(visible) != 2 || visible[0].Role != provider.RoleSystem || !isCompactionSummary(visible[1]) {
-		t.Fatalf("visible = %+v, want the system prompt and one pointer", visible)
+	if len(visible) < 3 {
+		t.Fatalf("visible = %+v, want the system prompt, one briefing and a tail", visible)
 	}
-	for _, word := range []string{"blue-whale", "friday", "owner lin"} {
-		if strings.Contains(visible[1].Content, word) {
-			t.Fatalf("the pointer carries %q; it must only point", word)
+	if visible[0].Role != provider.RoleSystem || !isCompactionSummary(visible[1]) {
+		t.Fatalf("visible[0:2] = %+v, want the system prompt and one briefing", visible[:2])
+	}
+	tail := joinContents(visible[2:])
+	if !strings.Contains(tail, "LAST-TURN owner lin") {
+		t.Fatalf("the tail lost the newest turn: %q", tail)
+	}
+	if strings.Contains(tail, "SECOND-TURN") || strings.Contains(tail, "blue-whale") {
+		t.Fatalf("the tail reaches past the fold: %q", tail)
+	}
+	if strings.Contains(visible[1].Content, "owner lin") {
+		t.Fatalf("the briefing carries the turn that stayed verbatim: %q", visible[1].Content)
+	}
+}
+
+// The last briefing is carried forward as facts and extended, never summarized
+// again: repeating that is what made every fold re-lose what the previous one
+// had already lost.
+func TestThePriorBriefingIsCarriedForwardNotResummarized(t *testing.T) {
+	sess := foldableSessionOverForce(60)
+	a, prov, _ := digestAgent(t, sess, event.Discard)
+
+	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
+		t.Fatalf("first CompactNow: %v", err)
+	}
+	if len(prov.got) != 1 {
+		t.Fatalf("first fold made %d requests, want 1", len(prov.got))
+	}
+	firstBriefing := prov.got[0]
+
+	addTurns(sess, 60, 400)
+	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
+		t.Fatalf("second CompactNow: %v", err)
+	}
+	if len(prov.got) != 2 {
+		t.Fatalf("second fold made %d requests in total, want 2", len(prov.got))
+	}
+	secondBriefing := prov.got[1]
+	carried := secondBriefing.Messages[1].Content
+	if !strings.Contains(carried, digestPriorHeading) {
+		t.Fatalf("the second briefing was not told to extend the first:\n%.200q", carried)
+	}
+	// The first briefing's own words ride inside the second request, so a fact
+	// it stated does not have to be re-derived from the transcript.
+	for _, want := range []string{"word word", "never change the public API"} {
+		if !strings.Contains(firstBriefing.Messages[1].Content, want) {
+			t.Fatalf("setup: the first request lacked %q", want)
 		}
 	}
-	files, _ := filepath.Glob(filepath.Join(dir, "session.outputs", "fold-*.md"))
-	if len(files) != 1 {
-		t.Fatalf("archive files = %v", files)
-	}
-	body, _ := os.ReadFile(files[0])
-	for _, word := range []string{"blue-whale", "friday", "owner lin"} {
-		if !strings.Contains(string(body), word) {
-			t.Fatalf("the archive lost %q", word)
-		}
+	if !strings.Contains(carried, "a summarizer was asked") {
+		t.Fatalf("the prior briefing was dropped instead of carried:\n%.300q", carried)
 	}
 }

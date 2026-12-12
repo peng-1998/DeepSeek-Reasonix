@@ -1177,7 +1177,7 @@ func TestCompactionPrepareFailurePolicy(t *testing.T) {
 		if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 			t.Fatalf("CompactNow: %v", err)
 		}
-		if sc := joinContents(visibleContext(a)); !strings.Contains(sc, "archived, not summarized") {
+		if sc := joinContents(visibleContext(a)); !strings.Contains(sc, "SUMMARY TEXT") {
 			t.Fatalf("projection missing the summary:\n%.200q", sc)
 		}
 		if !warns.contains("skipping this optional extension") {
@@ -1193,7 +1193,7 @@ func TestCompactionCompleteReplace(t *testing.T) {
 			if err := json.Unmarshal(payload, &in); err != nil {
 				return protocol.InterceptResult{}, err
 			}
-			if !strings.Contains(in.Summary, "archived, not summarized") {
+			if !strings.Contains(in.Summary, "SUMMARY TEXT") {
 				t.Errorf("complete payload summary = %q, want the produced summary", in.Summary)
 			}
 			return replaceWith(t, dispatch.CompactionCompletePayload{Summary: "EXTENSION SUMMARY"}), nil
@@ -1607,12 +1607,17 @@ func TestCompactionPrepareSlotOwnerConsulted(t *testing.T) {
 	}}
 	d := newExtSlotDispatcher(client, false, nil, nil,
 		map[extension.Slot]string{extension.SlotCompaction: extTestPlugin})
-	_, a := newCompactionAgent(t, d)
+	mp, a := newCompactionAgent(t, d)
 	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 		t.Fatalf("CompactNow: %v", err)
 	}
-	if sc := joinContents(visibleContext(a)); !strings.Contains(sc, "OWNER GUIDANCE") {
-		t.Fatalf("the pointer is missing the owner's guidance:\n%.200q", sc)
+	// Guidance steers the briefing; it is read by the summarizer rather than
+	// echoed into the projection.
+	if len(mp.requests) == 0 {
+		t.Fatal("the fold made no summarizer request")
+	}
+	if system := mp.requests[len(mp.requests)-1].Messages[0].Content; !strings.Contains(system, "OWNER GUIDANCE") {
+		t.Fatalf("the summarizer never saw the owner's guidance:\n%.200q", system)
 	}
 }
 
@@ -1640,16 +1645,19 @@ func TestCompactionPrepareSlotOwnerFinalSayAfterChain(t *testing.T) {
 	d := newExtSlotDispatcher(client, false, nil,
 		[]extension.InterceptorPoint{extension.PointCompactionPrepare},
 		map[extension.Slot]string{extension.SlotCompaction: extTestPlugin})
-	_, a := newCompactionAgent(t, d)
+	mp, a := newCompactionAgent(t, d)
 	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 		t.Fatalf("CompactNow: %v", err)
 	}
 	if calls != 2 {
 		t.Fatalf("owner consulted %d times, want 2 (chain, then strategy)", calls)
 	}
-	sc := joinContents(visibleContext(a))
-	if !strings.Contains(sc, "OWNER GUIDANCE") || strings.Contains(sc, "CHAIN GUIDANCE") {
-		t.Fatalf("pointer = %.200q, want the strategy ruling to win", sc)
+	if len(mp.requests) == 0 {
+		t.Fatal("the fold made no summarizer request")
+	}
+	system := mp.requests[len(mp.requests)-1].Messages[0].Content
+	if !strings.Contains(system, "OWNER GUIDANCE") || strings.Contains(system, "CHAIN GUIDANCE") {
+		t.Fatalf("summarizer system prompt = %.200q, want the strategy ruling to win", system)
 	}
 }
 

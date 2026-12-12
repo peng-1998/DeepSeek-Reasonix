@@ -48,8 +48,8 @@ func TestManualCompactRunsBelowTheAutomaticTrigger(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CompactNow: %v", err)
 	}
-	if !verdict.Compacted() || archivedFolds(a) != 1 {
-		t.Fatalf("verdict=%+v folds=%d, want one fold below the trigger", verdict, archivedFolds(a))
+	if !verdict.Compacted() || foldCalls(a) != 1 {
+		t.Fatalf("verdict=%+v folds=%d, want one fold below the trigger", verdict, foldCalls(a))
 	}
 }
 
@@ -60,14 +60,14 @@ func TestManualCompactOnAnUnchangedContextBuysNothing(t *testing.T) {
 	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 		t.Fatalf("first CompactNow: %v", err)
 	}
-	first := archivedFolds(a)
+	first := foldCalls(a)
 
 	verdict, err := a.CompactNow(context.Background(), CompactRequest{})
 	if err != nil {
 		t.Fatalf("second CompactNow: %v", err)
 	}
-	if archivedFolds(a) != first {
-		t.Errorf("the second request made %d more folds", archivedFolds(a)-first)
+	if foldCalls(a) != first {
+		t.Errorf("the second request made %d more folds", foldCalls(a)-first)
 	}
 	if verdict.Compacted() {
 		t.Error("an unchanged context reported a fold")
@@ -89,15 +89,15 @@ func TestManualCompactFoldsAfterALittleNewHistory(t *testing.T) {
 	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 		t.Fatalf("first CompactNow: %v", err)
 	}
-	first := archivedFolds(a)
+	first := foldCalls(a)
 
 	addTurns(sess, 12, 120)
 	verdict, err := a.CompactNow(context.Background(), CompactRequest{})
 	if err != nil {
 		t.Fatalf("CompactNow after a little more history: %v", err)
 	}
-	if !verdict.Compacted() || archivedFolds(a)-first != 1 {
-		t.Errorf("verdict = %+v folds=%d, want one more fold when asked by hand", verdict, archivedFolds(a)-first)
+	if !verdict.Compacted() || foldCalls(a)-first != 1 {
+		t.Errorf("verdict = %+v folds=%d, want one more fold when asked by hand", verdict, foldCalls(a)-first)
 	}
 }
 
@@ -108,7 +108,7 @@ func TestManualCompactFoldsOnceEnoughHasBeenAdded(t *testing.T) {
 	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 		t.Fatalf("first CompactNow: %v", err)
 	}
-	first := archivedFolds(a)
+	first := foldCalls(a)
 
 	// More than the recent tail keeps back: only what closes behind the tail
 	// counts as new foldable history, so a session's worth means well over one
@@ -121,32 +121,35 @@ func TestManualCompactFoldsOnceEnoughHasBeenAdded(t *testing.T) {
 	if !verdict.Compacted() {
 		t.Fatalf("verdict = %+v, want a fold once a session's worth of work was added", verdict)
 	}
-	if got := archivedFolds(a) - first; got != 1 {
+	if got := foldCalls(a) - first; got != 1 {
 		t.Errorf("folds for the second fold = %d, want 1", got)
 	}
 }
 
-// The escape hatch stays an escape hatch: it waives economics and nothing else.
-func TestForcedCompactWaivesEconomicsOnly(t *testing.T) {
-	a, _ := manualAgent(t, foldableSessionOverForce(60))
+// The escape hatch waives economics, not the shape of the result. With nothing
+// older than the tail to fold, forcing reports the decline instead of buying a
+// digest of a digest; a candidate that is not smaller is refused either way.
+func TestForcedCompactOnAnUnchangedContextDeclines(t *testing.T) {
+	a, prov := manualAgent(t, foldableSessionOverForce(60))
 	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
 		t.Fatalf("first CompactNow: %v", err)
 	}
-	first := archivedFolds(a)
+	first := foldCalls(a)
 
 	verdict, err := a.CompactNow(context.Background(), CompactRequest{IgnoreEconomics: true})
 	if err != nil && !IsCompactionDeclined(err) {
 		t.Fatalf("forced CompactNow: %v", err)
 	}
-	if archivedFolds(a) == first {
-		t.Error("a forced request over the same context made no fold")
+	if foldCalls(a) != first {
+		t.Errorf("a forced request over the retained tail made %d more folds", foldCalls(a)-first)
 	}
-	// Whatever it bought, the projection stays a projection: a candidate that
-	// is not smaller than what it replaces is still refused.
-	if err == nil && verdict.Compacted() {
-		state := a.sess.win.compactionState
-		if state.LastReceipt == nil || state.LastReceipt.ResultTokens >= state.LastReceipt.InputTokens {
-			t.Errorf("forced fold installed a projection that is not smaller: %+v", state.LastReceipt)
-		}
+	if verdict.Compacted() {
+		t.Error("a forced request over an unchanged context reported a fold")
+	}
+	if verdict.Reason == "" || CompactDeclineText(verdict.Reason) == "" {
+		t.Errorf("verdict = %+v, want a reason a frontend can show", verdict)
+	}
+	if len(prov.got) != first {
+		t.Errorf("declined requests with %d provider calls; want %d", len(prov.got), first)
 	}
 }

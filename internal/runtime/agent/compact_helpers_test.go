@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"reasonix/internal/state/sessionstore"
 	"slices"
 	"strings"
@@ -108,8 +107,8 @@ func billed(prompt, completion int) *provider.Usage {
 	return &provider.Usage{PromptTokens: prompt, CompletionTokens: completion, TotalTokens: prompt + completion}
 }
 
-// archivedFolds counts the archive files this agent has written.
-func archivedFolds(a *Agent) int {
-	files, _ := filepath.Glob(filepath.Join(a.window().outputsDir(), "fold-*.md"))
-	return len(files)
+// foldCalls counts the summarizer requests this agent has made, which is what a
+// fold costs under a summary projection.
+func foldCalls(a *Agent) int {
+	return int(a.sess.win.foldCalls.Load())
 }

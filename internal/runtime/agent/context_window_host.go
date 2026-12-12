@@ -21,6 +21,9 @@ type windowHost interface {
 	prepareSamplingRequest(ctx context.Context) (samplingRequest, error)
 	interceptCompactionPrepare(ctx context.Context, fold []provider.Message, guidance string) ([]provider.Message, string, error)
 	interceptCompactionComplete(ctx context.Context, summary string) (string, error)
+	// emitAuxiliaryUsage bills a call the window made off the turn's own model,
+	// under the source that identifies it.
+	emitAuxiliaryUsage(ctx context.Context, usage *provider.Usage, source string)
 	Session() *sessionstore.Session
 }
 
