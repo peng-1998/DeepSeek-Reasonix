@@ -304,8 +304,9 @@ when the sole automatic threshold is crossed.
   `compact_force_ratio`, `cold_resume_prune`, `context_editing`) are removed on
   ordinary start and ignored at runtime. Native provider tool clearing is not
   used; every provider uses the local summary checkpoint path.
-- The active tool turn is the only protected content. `keep`, `recent_keep`,
-  `user_turn_keep_tokens` and `first_turn_pin_tokens` are retired and ignored.
+- The recent tail and the running turn are the protected content. The `keep`,
+  `recent_keep`, `user_turn_keep_tokens` and `first_turn_pin_tokens` keys are
+  retired and ignored; the tail's size is derived from the window and the trigger.
   Restart restores an existing checkpoint without replaying timeline cards.
 - Full history remains in the session transcript. The read-only `history` tool
   provides BM25 retrieval over sessions; new summary checkpoints do not create
@@ -345,28 +346,41 @@ when the sole automatic threshold is crossed.
   See [`SESSION_MEMORY_RETRIEVAL.md`](SESSION_MEMORY_RETRIEVAL.md) for the
   detailed implementation contract.
 
-**What survives a fold.** Nothing of the conversation. A fold writes the whole
-folded span, verbatim, to `fold-<hash>.md` beside the transcript and leaves one
-pointer message that names the file; the model reads it back with `read_file` or
-`grep` when it needs something. The system prompt, and the request that began a
-running turn together with the tool calls it has not yet closed, are the only
-messages a fold cannot move, because a provider rejects a transcript whose calls
-never resolve. No summary is written, no user turn is pinned, and no recent tail
-is kept. If the archive cannot be written the fold fails with a typed error; no
-digest stands in for it. A second fold waits for a tail's worth of new closed
-history, so a fold always frees more than it costs.
+**What survives a fold.** The projection is `[system][briefing][index][kept]` plus
+the recent tail, which is spliced live from the canonical transcript. Everything
+older than that tail is the folded span.
 
-That drop is never silent: the finished-fold notice (`compaction_telemetry`, typed
-payload) carries `user_turns_kept` and `user_turns_dropped` counts, and a committed checkpoint that had to fold one of your
-turns, marked or not, emits a warning. The projection reads as complete either
-way, so the count is the only thing that distinguishes them.
+- **The recent tail is kept verbatim**: 5% of the window, clamped to 8K–64K
+  tokens, and never more than half the trigger or half the acceptance ceiling —
+  a tail that fills either leaves a fold nothing worth accepting. Its boundary
+  moves forward to a point where every tool call has its result, because a
+  provider rejects a transcript whose calls never resolve. The active turn stays
+  the only protected content on top of it.
+- **One briefing is written by the model**, tool-free and at low effort, under
+  fixed headings (standing facts, goal, decisions, files, commands, errors,
+  pending). It is installed as a `<compaction-summary>` user message, which is the
+  shape this projection has always used. A reply that is a tool call in disguise
+  is refused; one that merely skipped the headings is wrapped under one.
+- **The previous briefing is carried forward, not summarized again.** Its prose
+  becomes the facts the new one extends, so a fact is summarized once instead of
+  being re-lost at every fold and repeated compaction does not compound drift.
+  A briefing that outgrows its budget (`min(64K, window/8)`, floor 1K) is merged
+  into a shorter one rather than dropped.
+- **The host publishes the addresses**: a `## Folded work index (#n = transcript
+  position)` section naming what the fold took — user turns (their opening
+  words), tool calls (paths, commands), failures — bounded to 1% of the window and
+  trimmed oldest-first with the dropped count stated. `#n` is a canonical
+  transcript position, which is exactly what the `recall` tool reads, so an index
+  line is a working address rather than a description.
+- **The host retains the facts a trimmed index had to drop**: changed paths and
+  failed commands the finished briefing does not mention, bounded to 20 each.
 
-Two properties bound that loss. Each fold re-derives its digest from the
-canonical transcript rather than from the previous digest, so digests do not
-chain and repeated compaction does not compound summarizer drift. And compaction
-only ever writes a projection: the canonical transcript keeps every original, so
-a folded detail stays recoverable through the `history` tool and the archive
-(`reasonix/archive/<timestamp>.jsonl`) even when the digest missed it.
+No archive file is written. The canonical transcript is the only record, so
+nothing is duplicated and nothing can fall out of sync; a folded detail stays
+recoverable through `recall` (positions and query search over the folded region),
+the `history` tool, and the transcript itself. Under hard pressure a briefing that
+cannot be written degrades to a host-written note naming the fold, instead of
+stranding the turn.
 
 This is the **only** point where the prompt prefix changes — a deliberate, rare
 "cache-reset point". Between compactions the session grows prepend-only and

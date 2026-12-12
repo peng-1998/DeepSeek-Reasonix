@@ -420,7 +420,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 	// The annotation rides the projection, not the canonical transcript: the
 	// original stays whole for resume and rewind.
 	region := msgs[head:start]
-	kept, fold := a.partitionFold(region, msgs[start:])
+	kept, fold, keep := a.partitionFold(region, msgs[start:])
 	if len(fold) == 0 || (!scope.ignoreEconomics && !scope.ignoreAmount && !a.foldEconomics(fold)) {
 		return CompactionNoop, NoopFoldBelowEconomics, nil
 	}
@@ -448,6 +448,7 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 		return CompactionNoop, NoopFoldEmptyAfterHooks, nil
 	}
 
+	_, priorIndex, _ := splitPriorDigest(fold)
 	res, tele, err := a.foldDigested(ctx, trigger, fold, instructions, sourceTokens, mustFree)
 	if err != nil {
 		a.emitCompactionTelemetry(tele)
@@ -460,6 +461,11 @@ func (a *contextWindow) compactToProjection(ctx context.Context, trigger, instru
 		a.emitCompactionTelemetry(tele)
 		a.emitCompactionAborted(trigger, compactionFailureCode(err))
 		return CompactionNoop, "", err
+	}
+	// The addresses are the host's, so they are appended after the hook: a
+	// replacement briefing still gets the index of what the fold actually took.
+	if res.Mode == CompactionModeSummarized {
+		summary = a.withFoldAddresses(summary, priorIndex, region, keep, a.foldOrigin(fromProjection, stateSnapshot, head))
 	}
 
 	projMsgs, boundary := a.foldedProjection(stateSnapshot, fromProjection, msgs, kept, head, start, summary)
@@ -637,27 +643,46 @@ func (a *contextWindow) planFoldRegion(msgs []provider.Message, folded, mustFree
 	return head, start, true, ""
 }
 
-// partitionFold splits region into what stays and what is archived.
-func (a *contextWindow) partitionFold(region, tail []provider.Message) (kept, fold []provider.Message) {
-	keep := a.keepIndexes(region)
+// foldOrigin maps a position inside the folded region to the canonical message
+// it came from, or -1 for a message an earlier fold already took: those are
+// addressed by the prior index lines that ride the same briefing.
+func (a *contextWindow) foldOrigin(fromProjection bool, state sessionstore.CompactionState, head int) func(int) int {
+	if !fromProjection {
+		return func(rel int) int { return head + rel }
+	}
+	bodyLen := len(state.Projection.Messages)
+	covered := state.Projection.CoveredCount
+	return func(rel int) int {
+		pos := head + rel
+		if pos < bodyLen {
+			return -1
+		}
+		return covered + (pos - bodyLen)
+	}
+}
+
+// partitionFold splits region into what stays and what is folded, and reports
+// the keep mask so the index can name exactly what left the view.
+func (a *contextWindow) partitionFold(region, tail []provider.Message) (kept, fold []provider.Message, keep []bool) {
+	mask := a.keepIndexes(region)
 	for i, m := range region {
 		switch {
 		case m.LocalOnly: // display-only output never reaches a provider
 		case isCompactionSummary(m):
 			fold = append(fold, m)
-		case keep[i] && m.Role == provider.RoleAssistant:
-			stay, rest := splitKeptTurn(region, keep, i)
+		case mask[i] && m.Role == provider.RoleAssistant:
+			stay, rest := splitKeptTurn(region, mask, i)
 			kept = append(kept, stay)
 			if rest != nil {
 				fold = append(fold, *rest)
 			}
-		case keep[i]:
+		case mask[i]:
 			kept = append(kept, m)
 		default:
 			fold = append(fold, m)
 		}
 	}
-	return supersedeStandingState(kept, tail), fold
+	return supersedeStandingState(kept, tail), fold, mask
 }
 
 // announceCompaction puts the card up for a fold of n messages out of msgs and

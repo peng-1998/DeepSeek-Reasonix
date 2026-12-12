@@ -83,7 +83,7 @@ type digestResult struct {
 // does not compound summarizer drift.
 func (a *contextWindow) foldDigested(ctx context.Context, trigger string, fold []provider.Message, instructions string, sourceTokens int, mustFree bool) (foldSummary, CompactionTelemetry, error) {
 	res := foldSummary{Mode: CompactionModeSummarized, Spans: 1, FoldTokens: a.summaryInputTokens(fold)}
-	prior, fresh := splitPriorDigest(fold)
+	prior, _, fresh := splitPriorDigest(fold)
 	dr, err := a.summarizeFold(ctx, fresh, instructions, prior)
 	res.Calls, res.RequestAttempts = 1, dr.Attempts
 	if dr.Usage != nil {
@@ -297,21 +297,24 @@ func (a *contextWindow) digestCap() int {
 }
 
 // splitPriorDigest separates the briefing a previous fold installed from the
-// messages being folded now. The prior text becomes the carried-forward facts;
-// summarizing it again is what made repeated folds lose facts.
-func splitPriorDigest(fold []provider.Message) (prior string, fresh []provider.Message) {
+// messages being folded now. The prior prose becomes the carried-forward facts
+// and the prior index lines stay host-side, so neither is summarized again:
+// re-summarizing a briefing is what made repeated folds lose facts.
+func splitPriorDigest(fold []provider.Message) (priorProse string, priorIndex []string, fresh []provider.Message) {
 	var carried []string
 	fresh = make([]provider.Message, 0, len(fold))
 	for _, m := range fold {
-		if isCompactionSummary(m) {
-			if text := strings.TrimSpace(stripSummaryTags(m.Content)); text != "" {
-				carried = append(carried, text)
-			}
+		if !isCompactionSummary(m) {
+			fresh = append(fresh, m)
 			continue
 		}
-		fresh = append(fresh, m)
+		prose, index := splitBriefingSections(stripSummaryTags(m.Content))
+		if text := strings.TrimSpace(prose); text != "" {
+			carried = append(carried, text)
+		}
+		priorIndex = append(priorIndex, index...)
 	}
-	return strings.Join(carried, "\n\n"), fresh
+	return strings.Join(carried, "\n\n"), priorIndex, fresh
 }
 
 // stripSummaryTags removes the stable wrapper formatSummaryMessage adds, so the

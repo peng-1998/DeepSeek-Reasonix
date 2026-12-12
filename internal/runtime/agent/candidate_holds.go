@@ -41,7 +41,7 @@ func (a *contextWindow) foldCannotFit(trigger string, msgs []provider.Message, h
 	if trigger == CompactionTriggerManual && a.estimatedPromptTokens(msgs) < limit {
 		return "", nil
 	}
-	kept, _ := a.partitionFold(msgs[head:start], msgs[start:])
+	kept, _, _ := a.partitionFold(msgs[head:start], msgs[start:])
 	held := candidateHolds{Prefix: prefix, Kept: a.estimatedPromptTokens(kept), Tail: a.estimatedPromptTokens(msgs[start:])}
 	if held.Prefix+held.Kept+held.Tail < limit {
 		return "", nil

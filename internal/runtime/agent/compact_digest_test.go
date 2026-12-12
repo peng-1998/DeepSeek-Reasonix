@@ -138,6 +138,58 @@ func TestAFoldKeepsTheRecentTailAndSummarizesTheRest(t *testing.T) {
 	}
 }
 
+// A fold publishes addresses, not just words: the index names the canonical
+// position of what left the view, and recall reads that same position back. The
+// host writes it, so it cannot be summarized away.
+func TestAFoldPublishesAddressesRecallCanRead(t *testing.T) {
+	sess := &sessionstore.Session{Messages: []provider.Message{
+		{Role: provider.RoleSystem, Content: "sys"},
+		{Role: provider.RoleUser, Content: "standing constraint: never change the public API"},
+		{Role: provider.RoleAssistant, ToolCalls: []provider.ToolCall{{ID: "c1", Name: "bash", Arguments: `{"command":"go test ./..."}`}}},
+		{Role: provider.RoleTool, ToolCallID: "c1", Name: "bash", Content: "Error: FAIL ./internal/api"},
+	}}
+	for range 20 {
+		sess.Add(provider.Message{Role: provider.RoleAssistant, Content: strings.Repeat("filler ", 200)})
+		sess.Add(provider.Message{Role: provider.RoleUser, Content: "continue"})
+	}
+	a, _, _ := digestAgent(t, sess, event.Discard)
+
+	if _, err := a.CompactNow(context.Background(), CompactRequest{}); err != nil {
+		t.Fatalf("CompactNow: %v", err)
+	}
+	summary := latestBriefing(t, a)
+	if !strings.Contains(summary, indexSectionHeading) {
+		t.Fatalf("the fold published no index:\n%.400q", summary)
+	}
+	if !strings.Contains(summary, "#1 you") {
+		t.Fatalf("the index does not address the user turn at #1:\n%.400q", summary)
+	}
+	if !strings.Contains(summary, "bash") || !strings.Contains(summary, "go test ./...") {
+		t.Fatalf("the index does not name the command it folded:\n%.400q", summary)
+	}
+
+	// The address in the index is the address recall reads.
+	read, err := a.RecallContext(context.Background(), tool.RecallRequest{Positions: []int{1}})
+	if err != nil {
+		t.Fatalf("recall #1: %v", err)
+	}
+	if !strings.Contains(read.Text, "never change the public API") {
+		t.Fatalf("recall #1 = %q, want the folded user turn", read.Text)
+	}
+}
+
+// latestBriefing is the <compaction-summary> body the current projection carries.
+func latestBriefing(t *testing.T, a *Agent) string {
+	t.Helper()
+	for _, m := range a.sess.win.compactionState.Projection.Messages {
+		if isCompactionSummary(m) {
+			return m.Content
+		}
+	}
+	t.Fatal("the projection carries no briefing")
+	return ""
+}
+
 // The last briefing is carried forward as facts and extended, never summarized
 // again: repeating that is what made every fold re-lose what the previous one
 // had already lost.
