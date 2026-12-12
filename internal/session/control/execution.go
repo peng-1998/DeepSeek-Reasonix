@@ -2,6 +2,7 @@ package control
 
 import (
 	"context"
+	"log/slog"
 	"reasonix/internal/state/sessionstore"
 	"strings"
 
@@ -42,6 +43,25 @@ func (c *Controller) InterruptedExecutions() []execjournal.Entry {
 // delegations that did not finish. It states provenance, not a continuation:
 // the runs are gone, and nothing they were about to do was carried out by
 // their disappearance.
+// settleReportedInterruptions retires the delegations the host has now told the
+// model about. None of them can be resumed, so repeating the block on every
+// later request only keeps a dead run in front of a live one — which is what
+// made the model revisit a task nobody is working on any more.
+func (c *Controller) settleReportedInterruptions() {
+	if c == nil {
+		return
+	}
+	path := c.SessionPath()
+	if path == "" {
+		return
+	}
+	for _, e := range execjournal.Interrupted(path) {
+		if err := execjournal.Settle(path, e.ID); err != nil {
+			slog.Warn("controller: retire interrupted execution", "id", e.ID, "err", err)
+		}
+	}
+}
+
 func (c *Controller) interruptedExecutionContext() []string {
 	interrupted := c.InterruptedExecutions()
 	if len(interrupted) == 0 {

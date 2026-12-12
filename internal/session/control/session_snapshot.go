@@ -395,6 +395,7 @@ func (c *Controller) clearInFlightTurn(marker sessionstore.InFlightTurnMeta) {
 	if _, err := sessionstore.ClearSessionInFlightTurnIfMatch(path, marker); err != nil {
 		slog.Warn("controller: clear in-flight turn", "err", err)
 	}
+	c.settleReportedInterruptions()
 }
 
 func (c *Controller) recoverInterruptedTurn(path string) {

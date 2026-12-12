@@ -252,6 +252,18 @@ func Live(sessionPath, id string) bool {
 	return owned.ids[liveKey(sessionPath, id)]
 }
 
+// Settle retires an execution whose owner is gone. The host reports a dead run
+// to the model once; without this, Interrupted keeps answering that the run is
+// unfinished and every later request carries the same block.
+func Settle(sessionPath, id string) error {
+	if strings.TrimSpace(id) == "" {
+		return nil
+	}
+	return appendRecord(sessionPath, record{
+		Execution: id, Status: statusSettled, At: time.Now().UTC(),
+	})
+}
+
 // Disown drops this process's claims on a session without settling them, which
 // is what a restart does to the process that died. Nothing in production forgets
 // a claim this way; a test uses it to stand where the next process stands.
