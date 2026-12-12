@@ -29,19 +29,46 @@ function targetArchitecture(goarch, nativeArch) {
   throw new Error(`Unsupported CUA target architecture ${goarch}`);
 }
 
+// The pin decides, never the file's presence: an archive that hashes to the
+// value the lock names is exactly what a download would have produced.
+async function pinned(file, want) {
+  try {
+    return crypto.createHash("sha256").update(await fs.readFile(file)).digest("hex") === want;
+  } catch {
+    return false;
+  }
+}
+
+async function fetchArchive(selected) {
+  // REASONIX_CUA_RELEASE_BASE lets a build on a network that throttles GitHub's
+  // release CDN point at a mirror of the same release directory. The bytes are
+  // still checked against the pinned SHA-256, so a mirror can serve the file
+  // but cannot change it.
+  const base = (process.env.REASONIX_CUA_RELEASE_BASE || `https://github.com/${lock.repository}/releases/download`).replace(/\/+$/, "");
+  const url = `${base}/${lock.tag}/${selected.name}`;
+  const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
+  if (!response.ok) throw new Error(`CUA download failed: HTTP ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (bytes.length > 128 * 1024 * 1024) throw new Error("CUA artifact exceeds size limit");
+  if (crypto.createHash("sha256").update(bytes).digest("hex") !== selected.sha256) throw new Error("CUA artifact SHA-256 mismatch");
+  return bytes;
+}
+
 async function install(platform = process.platform, arch = targetArchitecture(process.env.REASONIX_GOARCH, process.arch)) {
   const selected = artifact(platform, arch);
+  // Kept outside the tree and outside the packaged app: a second build reuses
+  // the archive instead of reaching the network again.
+  const cached = path.join(os.tmpdir(), "reasonix-cua-cache", selected.name);
+  if (!(await pinned(cached, selected.sha256))) {
+    const bytes = await fetchArchive(selected);
+    await fs.mkdir(path.dirname(cached), { recursive: true });
+    await fs.writeFile(cached, bytes);
+  }
   const tempRoot = path.resolve(os.tmpdir());
   const stage = await fs.mkdtemp(path.join(tempRoot, "reasonix-cua-"));
   try {
-    const url = `https://github.com/${lock.repository}/releases/download/${lock.tag}/${selected.name}`;
-    const response = await fetch(url, { signal: AbortSignal.timeout(120000) });
-    if (!response.ok) throw new Error(`CUA download failed: HTTP ${response.status}`);
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > 128 * 1024 * 1024) throw new Error("CUA artifact exceeds size limit");
-    if (crypto.createHash("sha256").update(bytes).digest("hex") !== selected.sha256) throw new Error("CUA artifact SHA-256 mismatch");
     const archive = path.join(stage, selected.name);
-    await fs.writeFile(archive, bytes);
+    await fs.copyFile(cached, archive);
     const extracted = path.join(stage, "extracted");
     await fs.mkdir(extracted);
     extract(archive, extracted);
