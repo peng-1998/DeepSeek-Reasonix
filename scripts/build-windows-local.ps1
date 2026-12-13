@@ -209,3 +209,7 @@ foreach ($path in @($installer.FullName, (Join-Path $dist $zip.Name))) {
     $item = Get-Item -LiteralPath $path
     "{0}  {1,12:N0} bytes  {2}" -f (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash, $item.Length, $item.FullName
 }
+
+# The script reached its artifacts, so the run succeeded: a non-zero code left over
+# from a native step (electron-builder's zip leg sets one) must not read as failure.
+exit 0
