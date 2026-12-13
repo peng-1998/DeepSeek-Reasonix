@@ -2705,7 +2705,7 @@ A refusal that a setting would lift ends with `(fix: setting ...)`. The tool can
 
 The `gemini` provider kind speaks Google's generateContent API through its streaming method: `POST {base_url}/models/{model}:streamGenerateContent?alt=sse`, with the key in `x-goog-api-key`.
 
-Install the **Google Gemini (native)** preset, or write the entry yourself:
+Install the **Google Gemini (native)** preset, or write the entry yourself. The connection editor's refresh button reads the endpoint's own model list (`GET {base_url}/models`), so the models on offer are the ones Google reports, with ids written without the `models/` prefix.
 
 ```toml
 [[providers]]

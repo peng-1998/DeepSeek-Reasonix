@@ -548,7 +548,11 @@ func TestCheckProviderUsesTheUnsavedAddressAndKeyAndPersistsNothing(t *testing.T
 			http.NotFound(w, r)
 			return
 		}
-		authorization = r.Header.Get("Authorization")
+		// The probe tries every protocol shape at this path; only the shapes that
+		// authenticate with a bearer header say anything about the key on the form.
+		if a := r.Header.Get("Authorization"); a != "" {
+			authorization = a
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"data":[{"id":"draft-model"}]}`)
 	}))

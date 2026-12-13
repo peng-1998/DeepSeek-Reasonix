@@ -110,7 +110,7 @@ func TestProtocolCapabilitiesDriveTheEntryQueries(t *testing.T) {
 
 func TestCanListModelsFollowsTheDeclaredDiscovery(t *testing.T) {
 	for kind, want := range map[string]bool{
-		"openai": true, "responses": true, "anthropic": true, "dashscope-responses": true,
+		"openai": true, "responses": true, "anthropic": true, "dashscope-responses": true, "gemini": true,
 		"typesafe": false, "made-up": true,
 	} {
 		if got := CanListModels(&ProviderEntry{Kind: kind}); got != want {

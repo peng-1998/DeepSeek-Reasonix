@@ -1988,7 +1988,7 @@ subagent）。
 
 `gemini` 提供方类型直接使用 Google 的 generateContent 接口的流式方法：`POST {base_url}/models/{model}:streamGenerateContent?alt=sse`，密钥放在 `x-goog-api-key` 头里。
 
-安装预设「Google Gemini (native)」，或自己写一项：
+安装预设「Google Gemini (native)」，或自己写一项。连接编辑器里的「刷新」按钮会读取端点自己的模型列表（`GET {base_url}/models`），所以候选模型就是 Google 报上来的那些，id 不带 `models/` 前缀。
 
 ```toml
 [[providers]]

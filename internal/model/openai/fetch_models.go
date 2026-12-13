@@ -46,6 +46,14 @@ func (e modelFetchStatusError) Error() string {
 	return fmt.Sprintf("fetch models: status %d: %s", e.status, strings.TrimSpace(e.body))
 }
 
+// NewModelFetchStatusError builds the error a model-list request returns for a
+// refused status. A provider whose listing has another shape reports through it
+// so that one classification covers every vendor: IsModelFetchEndpointMiss tells
+// a path this endpoint does not serve from a key it refused.
+func NewModelFetchStatusError(status int, body string) error {
+	return modelFetchStatusError{status: status, body: body}
+}
+
 // ModelFetchStatus reports the status a model-list request came back with. A
 // caller that must tell a refused key from a path the endpoint does not serve
 // reads it here rather than out of the message. false when the request never

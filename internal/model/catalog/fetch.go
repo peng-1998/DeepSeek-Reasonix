@@ -64,6 +64,11 @@ func fetchModelListingAt(ctx context.Context, e *config.ProviderEntry, client *h
 	if e.RequiresAPIKey() && key == "" {
 		return nil, "", fmt.Errorf("fetch models: provider %q has no API key (set %s in .env)", e.Name, e.APIKeyEnv)
 	}
+	// Google answers a different document at a different path, so its catalog has
+	// its own reader rather than a decoder bolted onto the OpenAI one.
+	if strings.EqualFold(strings.TrimSpace(e.Kind), "gemini") {
+		return fetchGeminiModelListing(ctx, e, client)
+	}
 	candidates, err := BuildModelFetchURLs(e.BaseURL, e.ModelsURL)
 	if err != nil {
 		return nil, "", err

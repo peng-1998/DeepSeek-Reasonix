@@ -60,11 +60,14 @@ type shape struct {
 
 // probeShapes are tried in full rather than first-wins: a gateway accepting
 // Bearer answers both the OpenAI and the Anthropic listing, and stopping at the
-// first success would silently call every such endpoint OpenAI.
+// first success would silently call every such endpoint OpenAI. Gemini's listing
+// is its own document, so a 200 that parses as one is evidence no other shape can
+// produce — it answers only where the endpoint is Google's.
 var probeShapes = []shape{
 	{kind: "openai"},
 	{kind: "anthropic"},
 	{kind: "anthropic", authHeader: true},
+	{kind: "gemini"},
 }
 
 // ProbeEndpoint asks an endpoint what it is by listing its models under each
@@ -172,6 +175,12 @@ func listChatModels(ctx context.Context, s shape, baseURL, apiKey string, client
 		models = append(models, m.ID)
 	}
 	chat := chatModelsOf(models)
+	if s.kind == "gemini" {
+		// Google's own listing says which models generate content, which is a
+		// better filter than a guess from the name — and the name heuristic does
+		// not know Gemini's spelling.
+		chat = models
+	}
 	if len(chat) == 0 {
 		// The endpoint answered but offers nothing we can hold a conversation
 		// with — a rerank or embedding gateway.
