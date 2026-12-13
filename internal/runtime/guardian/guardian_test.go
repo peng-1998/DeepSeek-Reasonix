@@ -483,11 +483,11 @@ func TestGuardianSessionAlternatesAfterCompaction(t *testing.T) {
 	if len(events) != compactEvery {
 		t.Fatalf("guardian events = %d, want %d", len(events), compactEvery)
 	}
-	// Compaction archives earlier turns to a file, so the compacting review
-	// costs the one review request and no summarizer call.
+	// A fold asks the model for a briefing, so the compacting review costs the
+	// review request and the summarizer call; both are this turn's spend.
 	usage := events[len(events)-1].Guardian.Usage
-	if usage == nil || usage.TotalTokens != 1 || usage.RequestCount != 1 {
-		t.Fatalf("compacting review usage = %+v, want total=1 requests=1", usage)
+	if usage == nil || usage.TotalTokens != 2 || usage.RequestCount != 2 {
+		t.Fatalf("compacting review usage = %+v, want total=2 requests=2", usage)
 	}
 	for i := 1; i < len(msgs); i++ {
 		if msgs[i].Role == msgs[i-1].Role {
