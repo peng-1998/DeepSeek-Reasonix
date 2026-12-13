@@ -382,6 +382,17 @@ the `history` tool, and the transcript itself. Under hard pressure a briefing th
 cannot be written degrades to a host-written note naming the fold, instead of
 stranding the turn.
 
+**Opening a session folded by an earlier build.** Its projection is the same
+`<compaction-summary>` shape and the covered-prefix hash is unchanged, so it is
+reused exactly as saved — nothing has to be migrated to read an old
+conversation. That body is an archive pointer rather than a briefing, so the next
+fold treats it as no briefing at all: its words are instructions and a path, not
+facts, and carrying them forward would put "read this file" into a build that
+writes no such file. The fold replaces it with a real briefing; until then the
+pointer keeps naming an archive the earlier build wrote, which that file's
+absence turns into one failed read rather than a lost fact. Fold archives left on
+disk are never read by this build and are never deleted.
+
 This is the **only** point where the prompt prefix changes — a deliberate, rare
 "cache-reset point". Between compactions the session grows prepend-only and
 stays cache-friendly, so cache hit rate (the key observability signal) stays

@@ -300,6 +300,12 @@ func (a *contextWindow) digestCap() int {
 // messages being folded now. The prior prose becomes the carried-forward facts
 // and the prior index lines stay host-side, so neither is summarized again:
 // re-summarizing a briefing is what made repeated folds lose facts.
+//
+// A projection written before briefings existed holds an archive pointer instead.
+// Its words are instructions ("read it with read_file") and a path, not facts, so
+// they are not carried forward: the transcript still holds the folded span, and a
+// new briefing that repeated "read this file" would point at a file this build no
+// longer writes.
 func splitPriorDigest(fold []provider.Message) (priorProse string, priorIndex []string, fresh []provider.Message) {
 	var carried []string
 	fresh = make([]provider.Message, 0, len(fold))
@@ -309,12 +315,22 @@ func splitPriorDigest(fold []provider.Message) (priorProse string, priorIndex []
 			continue
 		}
 		prose, index := splitBriefingSections(stripSummaryTags(m.Content))
-		if text := strings.TrimSpace(prose); text != "" {
+		text := strings.TrimSpace(prose)
+		if text != "" && !isLegacyArchivePointer(text) {
 			carried = append(carried, text)
 		}
 		priorIndex = append(priorIndex, index...)
 	}
 	return strings.Join(carried, "\n\n"), priorIndex, fresh
+}
+
+// isLegacyArchivePointer reports a compaction summary written by the build that
+// archived the folded span to a file. Its body is a pointer, and the phrase it
+// opens with is the one stable thing about it.
+func isLegacyArchivePointer(text string) bool {
+	lower := strings.ToLower(text)
+	return strings.Contains(lower, "archived, not summarized") &&
+		strings.Contains(lower, "archive:")
 }
 
 // stripSummaryTags removes the stable wrapper formatSummaryMessage adds, so the

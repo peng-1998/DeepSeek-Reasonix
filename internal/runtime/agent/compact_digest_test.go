@@ -178,6 +178,80 @@ func TestAFoldPublishesAddressesRecallCanRead(t *testing.T) {
 	}
 }
 
+// A session folded by the archive-era build still opens: its projection is a
+// valid <compaction-summary> message, so nothing has to be migrated to read it.
+// Its body is a pointer, though, and a pointer is not facts — the next fold must
+// not carry "read it with read_file" into a briefing, because this build writes
+// no such file.
+func TestALegacyArchivePointerIsNotCarriedIntoTheNextBriefing(t *testing.T) {
+	const legacyPointer = `7 earlier message(s) were moved out of this conversation to free context. They were archived, not summarized: the record is complete and verbatim.
+
+Archive: /tmp/old-session.outputs/fold-abc123.md
+
+Read it with read_file (a window at a time when it is long) or search it with grep for a name, path or keyword. Before you continue, recover from it the goal, the decisions made, the files touched and what remains, and say what you will do next. Do not guess what it contains.`
+
+	sess := &sessionstore.Session{Messages: []provider.Message{
+		{Role: provider.RoleSystem, Content: "sys"},
+		{Role: provider.RoleUser, Content: "old goal: ship the parser"},
+		{Role: provider.RoleAssistant, Content: "working on it"},
+		{Role: provider.RoleUser, Content: strings.Repeat("newer work ", 4000)},
+		{Role: provider.RoleAssistant, Content: strings.Repeat("newer result ", 4000)},
+		{Role: provider.RoleUser, Content: strings.Repeat("latest work ", 2000)},
+	}}
+	path := filepath.Join(testenv.TempDir(t), "session.jsonl")
+	opts := Options{ContextWindow: 200_000, CompactRatio: 0.8, SessionPath: path,
+		WorkspaceID: "ws", ModelRef: "p/m", ArchiveDir: testenv.TempDir(t)}
+	first := New(&countingProvider{reply: "unused"}, tool.NewRegistry(), sess, opts, event.Discard)
+	// The archive-era build wrote exactly this shape: a pointer message and the
+	// covered prefix it stood for.
+	legacy := sessionstore.CompactionState{
+		SchemaVersion: sessionstore.CompactionStateSchemaCurrent,
+		Projection: sessionstore.ContextProjection{
+			Messages:          []provider.Message{sess.Messages[0], formatSummaryMessage(legacyPointer)},
+			CoveredCount:      3,
+			CoveredPrefixHash: sessionstore.CoveredPrefixHash(sess.Messages, 3),
+			ProjectionVersion: 1,
+		},
+		PromptCacheKey: first.window().currentPromptCacheKey(),
+	}
+	if err := sessionstore.SaveCompactionState(path, legacy); err != nil {
+		t.Fatalf("SaveCompactionState: %v", err)
+	}
+
+	// A fresh process opens the session and must reuse that fold, not replay the
+	// transcript it stood for.
+	prov := &countingProvider{reply: "## Standing facts\n- a summarizer was asked"}
+	a := New(prov, tool.NewRegistry(), sess, opts, event.Discard)
+	a.BindSessionPath(path, true)
+	if dropped := a.ProjectionDropped(); dropped != ProjectionDropNone {
+		t.Fatalf("the saved fold was dropped (%s); an old session must still open on it", dropped)
+	}
+	visible := a.window().modelVisibleMessages()
+	if len(visible) < 2 || !isCompactionSummary(visible[1]) {
+		t.Fatalf("visible = %+v, want the saved fold reused", visible)
+	}
+
+	verdict, err := a.CompactNow(context.Background(), CompactRequest{})
+	if err != nil || !verdict.Compacted() {
+		t.Fatalf("CompactNow on a legacy projection = %+v, %v; want a fold", verdict, err)
+	}
+	if len(prov.got) != 1 {
+		t.Fatalf("the fold made %d briefing requests, want 1", len(prov.got))
+	}
+	sent := prov.got[0].Messages[1].Content
+	for _, stale := range []string{"fold-abc123.md", "read_file"} {
+		if strings.Contains(sent, stale) {
+			t.Fatalf("the new briefing was told to inherit the old pointer (%q):\n%.300q", stale, sent)
+		}
+	}
+	summary := latestBriefing(t, a)
+	for _, stale := range []string{"fold-abc123.md", "archived, not summarized"} {
+		if strings.Contains(summary, stale) {
+			t.Fatalf("the installed briefing still points at the old archive (%q):\n%.300q", stale, summary)
+		}
+	}
+}
+
 // latestBriefing is the <compaction-summary> body the current projection carries.
 func latestBriefing(t *testing.T, a *Agent) string {
 	t.Helper()
