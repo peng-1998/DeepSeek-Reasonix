@@ -8,7 +8,7 @@ export const KIND_LABEL: Record<string, string> = {
   openai: "app.openai_compatible",
   anthropic: "app.anthropic_compatible",
   responses: "Responses",
-  gemini: "app.gemini_native_experimental",
+  gemini: "app.gemini_native",
   typesafe: "app.decision_system_one",
   extension: "ext.extension",
 };

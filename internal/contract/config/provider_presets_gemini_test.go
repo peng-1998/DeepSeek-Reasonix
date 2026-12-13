@@ -18,14 +18,18 @@ func geminiNativeEntry(t *testing.T, model string) *ProviderEntry {
 	return &e
 }
 
-func TestTheNativeGeminiPresetSpeaksTheGeminiWireAndSaysItIsExperimental(t *testing.T) {
+func TestTheNativeGeminiPresetSpeaksTheGeminiWire(t *testing.T) {
 	p, _ := CuratedProviderPreset("gemini-native")
 	e := p.Entries[0]
 	if e.Kind != "gemini" || !SupportedProviderKind(e.Kind) || e.APIKeyEnv != "GEMINI_API_KEY" {
 		t.Fatalf("entry = %+v", e)
 	}
-	if want := "experimental"; !containsFold(p.Label, want) || !containsFold(p.Description, want) {
-		t.Fatalf("label %q / description %q must say the preset is experimental", p.Label, p.Description)
+	// It is supported, not an experiment: the label must not warn the user off.
+	if containsFold(p.Label, "experimental") || containsFold(p.Description, "experimental") {
+		t.Fatalf("label %q / description %q still read as an experiment", p.Label, p.Description)
+	}
+	if !strings.Contains(strings.ToLower(p.Description), "generatecontent") {
+		t.Fatalf("description %q does not say which API it speaks", p.Description)
 	}
 	if other, _ := CuratedProviderPreset("gemini"); other.Entries[0].Kind != "openai" {
 		t.Fatal("the OpenAI-compatible Gemini preset must stay as it was")
@@ -101,15 +105,10 @@ func TestOnlyTheModelsWithAPublishedPriceCarryOne(t *testing.T) {
 	}
 }
 
-func TestTheAnnotatedConfigSaysTheGeminiKindIsExperimental(t *testing.T) {
+func TestNoKindIsMarkedExperimentalInTheAnnotatedConfig(t *testing.T) {
 	var b strings.Builder
 	renderProviderEntryAnnotated(&b, *geminiNativeEntry(t, "gemini-3.8-flash"))
-	if !strings.Contains(b.String(), "experimental") {
-		t.Fatalf("the config the user reads does not say so:\n%s", b.String())
-	}
-	b.Reset()
-	renderProviderEntryAnnotated(&b, ProviderEntry{Name: "x", Kind: "openai", BaseURL: "https://x"})
 	if strings.Contains(b.String(), "experimental") {
-		t.Fatal("another kind was marked experimental")
+		t.Fatalf("the config the user reads still calls the kind experimental:\n%s", b.String())
 	}
 }

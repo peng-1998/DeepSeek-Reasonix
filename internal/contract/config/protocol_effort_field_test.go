@@ -10,7 +10,7 @@ func TestProtocolsDeclareWhereEffortLands(t *testing.T) {
 		"openai":    "reasoning_effort",
 		"responses": "reasoning.effort",
 		"anthropic": "output_config.effort",
-		"gemini":    "generation_config.thinking_level",
+		"gemini":    "generationConfig.thinkingLevel",
 		"typesafe":  "",
 	}
 	seen := 0

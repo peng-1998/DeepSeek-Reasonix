@@ -11,11 +11,7 @@ import (
 // scaffold, where each optional field carries an explanatory comment.
 func renderProviderEntryAnnotated(b *strings.Builder, p ProviderEntry) {
 	fmt.Fprintf(b, "name        = %q\n", p.Name)
-	if p.Kind == "gemini" {
-		fmt.Fprintf(b, "kind        = %q   # experimental: built from Google's documentation, not yet run against the real endpoint\n", p.Kind)
-	} else {
-		fmt.Fprintf(b, "kind        = %q\n", p.Kind)
-	}
+	fmt.Fprintf(b, "kind        = %q\n", p.Kind)
 	fmt.Fprintf(b, "base_url    = %q\n", p.BaseURL)
 	if p.ChatURL != "" {
 		fmt.Fprintf(b, "chat_url    = %q   # legacy OpenAI chat endpoint override\n", p.ChatURL)

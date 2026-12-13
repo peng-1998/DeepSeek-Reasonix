@@ -14,24 +14,11 @@ import (
 	"reasonix/internal/contract/provider"
 )
 
-// open is one step the stream has started and not yet stopped.
-type open struct {
-	kind    string // model_output | thought | function_call | other
-	text    strings.Builder
-	summary strings.Builder
-	sig     string
-	id      string
-	name    string
-	args    strings.Builder
-	started string // arguments the function_call step carried when it started
-	ticked  int
-}
-
-// readStream parses the Interactions SSE stream into chunks. Text and thought
-// summaries emit live; a function call starts when its step starts and completes
-// when it stops, with its streamed argument fragments joined; every stopped step
-// is also handed on as a provider item so the next request can replay it. Usage
-// and the finish reason come from interaction.completed.
+// readStream parses the generateContent SSE stream into chunks. Every data line
+// is one GenerateContentResponse: a candidate carrying a slice of the answer, the
+// usage once the answer is complete, or an error. Text and thoughts emit as they
+// arrive, a function call emits as a whole because Gemini sends it whole, and the
+// finish reason on the last candidate ends the stream.
 func (c *client) readStream(ctx context.Context, resp *http.Response, out chan<- provider.Chunk) {
 	defer resp.Body.Close()
 	defer close(out)
@@ -71,8 +58,8 @@ func (c *client) readStream(ctx context.Context, resp *http.Response, out chan<-
 	}()
 
 	sink := &chunkSink{ctx: ctx, out: out}
-	send := sink.send
-	state := &streamState{steps: map[int]*open{}, sink: sink}
+	send := func(chunk provider.Chunk) { sink.send(chunk) }
+	state := &streamState{}
 
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -89,12 +76,12 @@ func (c *client) readStream(ctx context.Context, resp *http.Response, out chan<-
 		if data == "" || data == "[DONE]" {
 			continue
 		}
-		var ev streamEvent
-		if err := json.Unmarshal([]byte(data), &ev); err != nil {
+		var chunk streamChunk
+		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
 			send(provider.Chunk{Type: provider.ChunkError, Err: provider.StreamDecodeError(c.name, data, err)})
 			return
 		}
-		if c.handle(ctx, ev, state) {
+		if c.handle(chunk, state, send) {
 			return
 		}
 	}
@@ -111,192 +98,141 @@ func (c *client) readStream(ctx context.Context, resp *http.Response, out chan<-
 		send(provider.Chunk{Type: provider.ChunkError, Err: provider.ReadCut(c.name, err)})
 		return
 	}
-	send(provider.Chunk{Type: provider.ChunkError, Err: provider.StreamInterrupt(
-		fmt.Errorf("%s: stream ended before interaction.completed: %w", c.name, io.ErrUnexpectedEOF),
-		provider.StreamInterruptPrematureEOF,
-	)})
-}
-
-// streamState is what one stream has seen so far: the steps started and not yet
-// stopped, and how many function calls completed.
-type streamState struct {
-	steps map[int]*open
-	calls int
-	sink  *chunkSink
-}
-
-// handle applies one event and reports whether the stream is over.
-func (c *client) handle(ctx context.Context, ev streamEvent, state *streamState) bool {
-	send := state.sink.send
-	switch ev.EventType {
-	case "step.start":
-		if ev.Step == nil {
-			return false
-		}
-		st := &open{kind: ev.Step.Type, id: ev.Step.ID, name: ev.Step.Name}
-		switch ev.Step.Type {
-		case "model_output", "thought":
-		case "function_call":
-			if a := strings.TrimSpace(string(ev.Step.Arguments)); a != "" && a != "{}" && a != "null" {
-				st.started = a
-			}
-			if !send(provider.Chunk{Type: provider.ChunkToolCallStart, ToolCall: &provider.ToolCall{ID: st.id, Name: st.name}}) {
-				return true
-			}
-		default:
-			st.kind = "other"
-		}
-		state.steps[ev.Index] = st
-	case "step.delta":
-		if st := state.steps[ev.Index]; st != nil && ev.Delta != nil && !c.delta(st, ev, send) {
-			return true
-		}
-	case "step.stop":
-		st := state.steps[ev.Index]
-		if st == nil {
-			return false
-		}
-		delete(state.steps, ev.Index)
-		n, ok := c.stop(st, send)
-		state.calls += n
-		return !ok
-	case "error":
-		send(provider.Chunk{Type: provider.ChunkError, Err: streamError(c.name, ev.Error, state.sink.emitted)})
-		return true
-	case "interaction.completed":
-		c.finish(ctx, ev, state.calls, send)
-		return true
-	}
-	return false
-}
-
-func (c *client) delta(st *open, ev streamEvent, send func(provider.Chunk) bool) bool {
-	d := ev.Delta
-	switch d.Type {
-	case "text":
-		if d.Text != "" {
-			st.text.WriteString(d.Text)
-			return send(provider.Chunk{Type: provider.ChunkText, Text: d.Text})
-		}
-	case "thought_summary":
-		if d.Content != nil && d.Content.Text != "" {
-			st.summary.WriteString(d.Content.Text)
-			return send(provider.Chunk{Type: provider.ChunkReasoning, Text: d.Content.Text})
-		}
-	case "thought_signature":
-		st.sig = d.Signature
-	case "arguments_delta":
-		var part string
-		if json.Unmarshal(d.Arguments, &part) != nil || part == "" {
-			return true
-		}
-		st.args.WriteString(part)
-		if bucket := st.args.Len() / 2048; bucket > st.ticked {
-			st.ticked = bucket
-			return send(provider.Chunk{Type: provider.ChunkToolCallArgsDelta, ToolCall: &provider.ToolCall{ID: st.id, Name: st.name}, ArgChars: st.args.Len()})
-		}
-	}
-	return true
-}
-
-// stop closes a step: it emits what the step finished (a call), and hands the
-// whole step on as a provider item. It reports how many calls it completed.
-func (c *client) stop(st *open, send func(provider.Chunk) bool) (int, bool) {
-	switch st.kind {
-	case "model_output":
-		if text := st.text.String(); text != "" {
-			return 0, c.item(send, contentStep{Type: "model_output", Content: []content{{Type: "text", Text: text}}})
-		}
-	case "thought":
-		step := thoughtStep{Type: "thought", Signature: st.sig}
-		if s := st.summary.String(); s != "" {
-			step.Summary = []textContent{{Type: "text", Text: s}}
-		}
-		if st.sig != "" && !send(provider.Chunk{Type: provider.ChunkReasoning, Signature: st.sig}) {
-			return 0, false
-		}
-		return 0, c.item(send, step)
-	case "function_call":
-		args := strings.TrimSpace(st.args.String())
-		if args == "" {
-			args = st.started
-		}
-		obj := argumentsObject(args)
-		call := provider.ToolCall{ID: st.id, Name: st.name, Arguments: string(obj)}
-		if !send(provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &call}) {
-			return 0, false
-		}
-		return 1, c.item(send, functionCallStep{Type: "function_call", ID: st.id, Name: st.name, Arguments: obj})
-	}
-	return 0, true
-}
-
-func (c *client) item(send func(provider.Chunk) bool, step any) bool {
-	raw, err := json.Marshal(step)
-	if err != nil {
-		return true
-	}
-	return send(provider.Chunk{Type: provider.ChunkResponsesItem, ResponsesItem: raw})
-}
-
-// finish ends a completed interaction: its usage, then done. A failed or
-// cancelled interaction ends as an error instead.
-func (c *client) finish(ctx context.Context, ev streamEvent, calls int, send func(provider.Chunk) bool) {
-	status := ""
-	var usage *wireUsage
-	if ev.Interaction != nil {
-		status, usage = ev.Interaction.Status, ev.Interaction.Usage
-	}
-	switch status {
-	case "failed", "cancelled":
-		var wire *wireErr
-		if ev.Interaction != nil && len(ev.Interaction.Errors) > 0 {
-			wire = &ev.Interaction.Errors[0]
-		}
-		send(provider.Chunk{Type: provider.ChunkError, Err: streamError(c.name, wire, true)})
+	// The API ends an answer with a finishReason on the last candidate. A stream
+	// that stops before one was cut, whether or not it had emitted text.
+	if state.finish == "" {
+		send(provider.Chunk{Type: provider.ChunkError, Err: provider.StreamInterrupt(
+			fmt.Errorf("%s: stream ended before the model finished: %w", c.name, io.ErrUnexpectedEOF),
+			provider.StreamInterruptPrematureEOF,
+		)})
 		return
 	}
-	if usage != nil {
-		u := &provider.Usage{
-			PromptTokens:     usage.TotalInputTokens,
-			CompletionTokens: usage.TotalOutputTokens + usage.TotalThoughtTokens,
-			ReasoningTokens:  usage.TotalThoughtTokens,
-			CacheHitTokens:   usage.TotalCachedTokens,
-			CacheMissTokens:  max(usage.TotalInputTokens-usage.TotalCachedTokens, 0),
-			TotalTokens:      usage.TotalTokens,
-			FinishReason:     finishReason(status, calls),
-		}
-		if u.TotalTokens == 0 {
-			u.TotalTokens = u.PromptTokens + u.CompletionTokens
-		}
-		provider.ApplyRequestAttemptCount(ctx, u)
-		if !send(provider.Chunk{Type: provider.ChunkUsage, Usage: u}) {
-			return
-		}
+	if state.usage != nil {
+		usage := *state.usage
+		usage.FinishReason = finishReason(state.finish, state.calls)
+		send(provider.Chunk{Type: provider.ChunkUsage, Usage: &usage})
 	}
 	send(provider.Chunk{Type: provider.ChunkDone})
 }
 
-// finishReason maps an interaction status to the finish reasons the agent knows.
-// A turn that ended in function calls is a tool_calls turn whatever the status
-// word says; incomplete is what hitting max_output_tokens looks like.
-func finishReason(status string, calls int) string {
+// streamState is what one answer has accumulated so far.
+type streamState struct {
+	finish  string
+	usage   *provider.Usage
+	calls   int
+	emitted int
+}
+
+// handle applies one response and reports whether the stream is over.
+func (c *client) handle(chunk streamChunk, state *streamState, send func(provider.Chunk)) bool {
+	if chunk.Error != nil {
+		send(provider.Chunk{Type: provider.ChunkError, Err: streamError(c.name, chunk.Error, state.emitted > 0)})
+		return true
+	}
+	if fb := chunk.PromptFeedback; fb != nil && fb.BlockReason != "" {
+		message := fb.BlockReasonMessage
+		if message == "" {
+			message = "the prompt was blocked: " + fb.BlockReason
+		}
+		send(provider.Chunk{Type: provider.ChunkError, Err: &provider.StreamPayloadError{
+			Provider: c.name, Message: message, Type: fb.BlockReason,
+		}})
+		return true
+	}
+	for _, cand := range chunk.Candidates {
+		if cand.Content != nil {
+			for _, p := range cand.Content.Parts {
+				c.emitPart(p, state, send)
+			}
+		}
+		if cand.FinishReason != "" {
+			state.finish = cand.FinishReason
+		}
+	}
+	// Usage arrives on the last response, often beside the finish reason.
+	if chunk.UsageMetadata != nil {
+		state.usage = usageFromWire(chunk.UsageMetadata)
+	}
+	return false
+}
+
+// emitPart sends one part as the chunk kind it is.
+func (c *client) emitPart(p part, state *streamState, send func(provider.Chunk)) {
 	switch {
-	case calls > 0 || status == "requires_action":
+	case p.FunctionCall != nil:
+		state.calls++
+		state.emitted++
+		send(provider.Chunk{Type: provider.ChunkToolCall, ToolCall: &provider.ToolCall{
+			ID:        c.nextCallID(),
+			Name:      p.FunctionCall.Name,
+			Arguments: string(argumentsObject(string(p.FunctionCall.Args))),
+		}})
+	case p.Text != "" && p.Thought:
+		state.emitted++
+		send(provider.Chunk{Type: provider.ChunkReasoning, Text: p.Text, Signature: p.ThoughtSignature})
+	case p.Text != "":
+		state.emitted++
+		send(provider.Chunk{Type: provider.ChunkText, Text: p.Text})
+	case p.ThoughtSignature != "":
+		// The signature may arrive on its own part after the thought text; it
+		// still has to reach the turn so the next request can return it.
+		send(provider.Chunk{Type: provider.ChunkReasoning, Signature: p.ThoughtSignature})
+	}
+}
+
+// nextCallID names a call this process issued. Gemini identifies a call by name
+// and order, but the host pairs a result with its call by id, so the id is
+// synthesized and kept unique across turns: a repeated "call_1" would let this
+// turn's result answer an earlier turn's call.
+func (c *client) nextCallID() string {
+	n := c.calls.Add(1)
+	return fmt.Sprintf("call_%d", n)
+}
+
+// finishReason words the API's reason the way the host reports every provider's.
+func finishReason(finish string, calls int) string {
+	switch {
+	case calls > 0:
 		return "tool_calls"
-	case status == "incomplete":
+	case finish == "MAX_TOKENS":
 		return "length"
+	case finish == "SAFETY", finish == "RECITATION", finish == "BLOCKLIST", finish == "PROHIBITED_CONTENT", finish == "SPII":
+		return "content_filter"
 	}
 	return "stop"
 }
 
-// streamError types an in-stream error. Before any output the attempt can be
-// made again, so it leaves as an upstream interruption; after output a replay
-// would show it twice, so it stays a plain payload error.
+// usageFromWire maps the API's counts. Reasoning is reported apart from the
+// answer but billed as completion, so both count toward it.
+func usageFromWire(u *wireUsage) *provider.Usage {
+	completion := u.CandidatesTokenCount + u.ThoughtsTokenCount
+	hit := u.CachedContentTokenCount
+	miss := u.PromptTokenCount - hit
+	if miss < 0 {
+		miss = 0
+	}
+	total := u.TotalTokenCount
+	if total == 0 {
+		total = u.PromptTokenCount + completion
+	}
+	return &provider.Usage{
+		PromptTokens: u.PromptTokenCount, CompletionTokens: completion,
+		ReasoningTokens: u.ThoughtsTokenCount,
+		CacheHitTokens:  hit, CacheMissTokens: miss, TotalTokens: total,
+	}
+}
+
+// streamError types an in-stream error. Before any output the attempt can be made
+// again, so it leaves as an upstream interruption; after output a replay would
+// show it twice, so it stays a plain payload error.
 func streamError(name string, wire *wireErr, emitted bool) error {
 	payload := &provider.StreamPayloadError{Provider: name, Message: "stream error"}
 	if wire != nil {
-		payload.Message, payload.Type = wire.Message, wire.Code.String()
+		payload.Message = wire.Message
+		if payload.Message == "" {
+			payload.Message = wire.Status
+		}
+		payload.Type = wire.Code.String()
 	}
 	if !emitted {
 		return provider.StreamInterrupt(payload, provider.StreamInterruptUpstreamError)

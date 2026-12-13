@@ -36,29 +36,29 @@ func videoRequest(ref provider.VideoRef) provider.Request {
 	return provider.Request{Messages: []provider.Message{{Role: provider.RoleUser, Content: "what happens?", Videos: []provider.VideoRef{ref}}}}
 }
 
-const completed = `{"event_type":"interaction.completed","interaction":{"status":"completed"}}`
+const completed = `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`
 
 // https://ai.google.dev/gemini-api/docs/video-understanding (read 2026-10-17):
 // inline video is base64 "data" with a "mime_type". Not run against the real endpoint.
 func TestInlineVideoRidesAsBase64DataWithItsMIMEType(t *testing.T) {
 	content := []byte("not really an mp4 but the adapter does not decode it")
 	ref := grantedVideo(t, content)
-	var seen []byte
-	srv := serve(t, sse(completed), &seen, nil, nil)
+	var seen seenRequest
+	srv := serve(t, sseBody(completed), &seen)
 	collect(t, newTestClient(t, srv, map[string]any{"video_protocol": provider.VideoProtocolGeminiInline}), videoRequest(ref))
-	want := `"input":[{"type":"user_input","content":[{"type":"text","text":"what happens?"},{"type":"video","data":"` +
-		base64.StdEncoding.EncodeToString(content) + `","mime_type":"video/mp4"}]}]`
-	if !strings.Contains(string(seen), want) {
+	want := `"contents":[{"role":"user","parts":[{"text":"what happens?"},{"inlineData":{"mimeType":"video/mp4","data":"` +
+		base64.StdEncoding.EncodeToString(content) + `"}}]}]`
+	if !strings.Contains(string(seen.body), want) {
 		t.Fatalf("request = %s\nwant it to contain %s", seen, want)
 	}
 }
 
 func TestAVideoThatWasNeverGrantedIsNamedAsUnavailableAndNothingIsSent(t *testing.T) {
 	ref := provider.VideoRef{Path: "/etc/hostname", Name: "x.mp4", SHA256: strings.Repeat("a", 64), MIME: "video/mp4", Size: 10}
-	var seen []byte
-	srv := serve(t, sse(completed), &seen, nil, nil)
+	var seen seenRequest
+	srv := serve(t, sseBody(completed), &seen)
 	collect(t, newTestClient(t, srv, map[string]any{"video_protocol": provider.VideoProtocolGeminiInline}), videoRequest(ref))
-	if !strings.Contains(string(seen), provider.VideoUnavailable) || strings.Contains(string(seen), `"type":"video"`) {
+	if !strings.Contains(string(seen.body), provider.VideoUnavailable) || hasVideoPart(string(seen.body)) {
 		t.Fatalf("request = %s", seen)
 	}
 }
@@ -66,10 +66,10 @@ func TestAVideoThatWasNeverGrantedIsNamedAsUnavailableAndNothingIsSent(t *testin
 func TestAVideoOverTheInlineLimitIsNotSent(t *testing.T) {
 	_, limit := provider.VideoProtocolLimit(provider.VideoProtocolGeminiInline)
 	ref := provider.VideoRef{Path: "/x", Name: "big.mp4", SHA256: strings.Repeat("a", 64), MIME: "video/mp4", Size: limit + 1}
-	var seen []byte
-	srv := serve(t, sse(completed), &seen, nil, nil)
+	var seen seenRequest
+	srv := serve(t, sseBody(completed), &seen)
 	collect(t, newTestClient(t, srv, map[string]any{"video_protocol": provider.VideoProtocolGeminiInline}), videoRequest(ref))
-	if !strings.Contains(string(seen), provider.VideoTooLarge) {
+	if !strings.Contains(string(seen.body), provider.VideoTooLarge) {
 		t.Fatalf("request = %s", seen)
 	}
 }
@@ -89,10 +89,10 @@ func TestAnEditedFileIsNotSentWhateverItsReferenceSays(t *testing.T) {
 	ref := grantedVideo(t, []byte("original bytes"))
 	beforeVideoOpen = func(path string) { _ = os.WriteFile(path, []byte("swapped bytes!"), 0o644) }
 	defer func() { beforeVideoOpen = func(string) {} }()
-	var seen []byte
-	srv := serve(t, sse(completed), &seen, nil, nil)
+	var seen seenRequest
+	srv := serve(t, sseBody(completed), &seen)
 	collect(t, newTestClient(t, srv, map[string]any{"video_protocol": provider.VideoProtocolGeminiInline}), videoRequest(ref))
-	if !strings.Contains(string(seen), provider.VideoFileChanged) || strings.Contains(string(seen), `"type":"video"`) {
+	if !strings.Contains(string(seen.body), provider.VideoFileChanged) || hasVideoPart(string(seen.body)) {
 		t.Fatalf("request = %s", seen)
 	}
 }
@@ -155,12 +155,28 @@ func newFilesAPI(t *testing.T, states ...string) *filesAPI {
 		f.deleted = append(f.deleted, r.URL.Path)
 		_, _ = io.WriteString(w, `{}`)
 	})
-	mux.HandleFunc("POST /v1beta/interactions", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /v1beta/models/{model}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.request, _ = io.ReadAll(r.Body)
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, sse(completed))
+		_, _ = io.WriteString(w, sseBody(completed))
+	})
+	// The streaming method is named after the model, so the path ends in
+	// :streamGenerateContent; ServeMux matches the whole segment.
+	mux.HandleFunc("POST /v1beta/models/gemini-3.8-flash:streamGenerateContent", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.request, _ = io.ReadAll(r.Body)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, sseBody(completed))
+	})
+	mux.HandleFunc("POST /v1beta/models/m:streamGenerateContent", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.request, _ = io.ReadAll(r.Body)
+		f.mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, sseBody(completed))
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -223,7 +239,7 @@ func TestALargeVideoGoesThroughTheResumableFilesProtocolAndIsDeletedAfterwards(t
 	if f.polls != 2 {
 		t.Fatalf("polled %d times, want it to wait for ACTIVE", f.polls)
 	}
-	want := `{"type":"video","uri":"` + f.srv.URL + `/v1beta/files/abc123","mime_type":"video/mp4"}`
+	want := `{"fileData":{"mimeType":"video/mp4","fileUri":"` + f.srv.URL + `/v1beta/files/abc123"}}`
 	if !strings.Contains(string(f.request), want) {
 		t.Fatalf("request = %s\nwant it to contain %s", f.request, want)
 	}
@@ -238,7 +254,7 @@ func TestAFileGoogleFailsToProcessIsNotSentAndIsStillDeleted(t *testing.T) {
 	ref := grantedVideo(t, []byte("bytes"))
 	f := newFilesAPI(t, "FAILED")
 	f.run(t, ref)
-	if !strings.Contains(string(f.request), provider.VideoUploadFailed) || strings.Contains(string(f.request), `"type":"video"`) {
+	if !strings.Contains(string(f.request), provider.VideoUploadFailed) || hasVideoPart(string(f.request)) {
 		t.Fatalf("request = %s", f.request)
 	}
 	if len(f.deleted) != 1 {
@@ -259,10 +275,10 @@ func TestAStateTheAdapterDoesNotKnowIsAFailureNotAWait(t *testing.T) {
 
 func TestVideoIsNotSentWhereNoProtocolIsDeclared(t *testing.T) {
 	ref := grantedVideo(t, []byte("bytes"))
-	var seen []byte
-	srv := serve(t, sse(completed), &seen, nil, nil)
+	var seen seenRequest
+	srv := serve(t, sseBody(completed), &seen)
 	collect(t, newTestClient(t, srv, nil), videoRequest(ref))
-	if !strings.Contains(string(seen), "was not sent") || strings.Contains(string(seen), `"type":"video"`) {
+	if !strings.Contains(string(seen.body), "was not sent") || hasVideoPart(string(seen.body)) {
 		t.Fatalf("request = %s", seen)
 	}
 }
@@ -287,7 +303,7 @@ func TestAnUploadAddressOnAnotherHostIsNeverFollowed(t *testing.T) {
 	if elsewhere.Load() != 0 {
 		t.Fatalf("the bytes were sent to a host the response named: %d requests", elsewhere.Load())
 	}
-	if !strings.Contains(string(f.request), provider.VideoUploadFailed) || strings.Contains(string(f.request), `"type":"video"`) {
+	if !strings.Contains(string(f.request), provider.VideoUploadFailed) || hasVideoPart(string(f.request)) {
 		t.Fatalf("request = %s", f.request)
 	}
 }
@@ -328,7 +344,7 @@ func TestAGrantedYouTubeAddressRidesAsTheURIAndNothingIsUploaded(t *testing.T) {
 		f.mu.Lock()
 		body, stray, uploaded := string(f.request), len(f.stray), len(f.uploaded)
 		f.mu.Unlock()
-		if !strings.Contains(body, `{"type":"video","uri":"`+addr+`"}`) || strings.Contains(body, "mime_type") || stray != 0 || uploaded != 0 {
+		if !strings.Contains(body, `{"fileData":{"fileUri":"`+addr+`"}}`) || strings.Contains(body, "mimeType") || stray != 0 || uploaded != 0 {
 			t.Fatalf("%s: request = %s stray=%d uploaded=%d", protocol, body, stray, uploaded)
 		}
 	}
@@ -340,11 +356,17 @@ func TestOnlyYouTubeAddressesAndOnlyGrantedOnesAreSentToGemini(t *testing.T) {
 		"https://cdn.example.com/a.mp4":  provider.VideoURLUnsupported,
 		"https://youtu.be/never-granted": provider.VideoURLUnavailable,
 	} {
-		var seen []byte
-		srv := serve(t, sse(completed), &seen, nil, nil)
+		var seen seenRequest
+		srv := serve(t, sseBody(completed), &seen)
 		collect(t, newTestClient(t, srv, map[string]any{"video_protocol": provider.VideoProtocolGeminiFiles}), videoRequest(provider.VideoRef{URL: addr, Name: "x"}))
-		if !strings.Contains(string(seen), code) || strings.Contains(string(seen), `"type":"video"`) {
+		if !strings.Contains(string(seen.body), code) || hasVideoPart(string(seen.body)) {
 			t.Errorf("%s: request = %s", addr, seen)
 		}
 	}
+}
+
+// hasVideoPart reports whether the request carries a video as an attachment,
+// whichever shape the protocol chose.
+func hasVideoPart(body string) bool {
+	return strings.Contains(body, `"inlineData"`) || strings.Contains(body, `"fileData"`)
 }

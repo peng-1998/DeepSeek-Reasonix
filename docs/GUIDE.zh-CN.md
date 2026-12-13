@@ -32,7 +32,7 @@
 - [双模型协同](#双模型协同)
 - [跨项目任务派发](#跨项目任务派发)
 - [让模型修改设置](#让模型修改设置)
-- [Google Gemini 原生接口（实验）](#google-gemini-原生接口实验)
+- [Google Gemini 原生接口](#google-gemini-原生接口)
 
 ## 配置
 
@@ -1984,11 +1984,11 @@ subagent）。
 - 卡片显示完整的新值；长到显示不下的值会被拒绝，而不是截断。改动写入你的用户级文件，项目文件不能授予，取值按设置页同一套规则校验。
 - 每回合最多向你提出三次；计划模式下不提出（模型仍可查看设置、把你带到某一项）。
 - 想去掉这个工具：在用户文件里设 `[tools] setting_tool = false`，或在显式的 `[tools] enabled` 列表里不写 `setting`。
-## Google Gemini 原生接口（实验）
+## Google Gemini 原生接口
 
-`gemini` 提供方类型直接使用 Google 的 Interactions API。它是实验性的：按 Google 官方文档（2026-10-17 读取）编写，尚未用真实端点验证，可能有粗糙之处，欢迎反馈。
+`gemini` 提供方类型直接使用 Google 的 generateContent 接口的流式方法：`POST {base_url}/models/{model}:streamGenerateContent?alt=sse`，密钥放在 `x-goog-api-key` 头里。
 
-安装预设「Google Gemini, native (experimental)」，或自己写一项：
+安装预设「Google Gemini (native)」，或自己写一项：
 
 ```toml
 [[providers]]
@@ -1999,9 +1999,10 @@ api_key_env = "GEMINI_API_KEY"
 models = ["gemini-3.8-flash"]
 ```
 
-- 每次请求都带上完整对话，且 `store` 为 false：对话记录归你自己，Google 那边不留存。
-- 思考强度按条目设置（`/effort`），预设里是每个模型文档列出的档位。思考摘要作为推理内容流出，思考步骤会按收到的原样、原顺序随下一次请求发回。
-- 永远不发送 `temperature` 和 `top_p`：Google 的参考页没有为这个接口列出它们。
+- 每次请求都带上完整对话（`contents`，一条消息一个回合，文本、图像、视频、函数调用与函数结果各占一个 `part`）：对话记录归你自己，Google 那边不留存。
+- 系统消息提升为 `systemInstruction`；工具以 `functionDeclarations` 发送，工具结果在下一条用户回合里以 `functionResponse` 返回、按名字匹配。该接口不返回调用 id，所以 Reasonix 自己给每次调用编一个。
+- 思考强度按条目设置（`/effort`）。3 代及以后的模型读作 `generationConfig.thinkingLevel`；2.5 代模型读作 `generationConfig.thinkingConfig.thinkingBudget`（minimal 0、low 1,024、medium 8,192、high 24,576）——两个家族都不接受对方的字段。思考 `part` 作为推理内容流出，带签名的思考会在下一次请求里原样送回。
+- 你设了 `temperature` 就随 `generationConfig` 发送；`top_p` 不发送。
 - 预设只列读过各自模型页的模型：`gemini-3.8-flash`、`gemini-4-argon`、`gemini-3.6-flash`、`gemini-3.5-flash-lite`、`gemini-3.1-pro-preview`，都是 1,048,576 token 窗口、支持图像和视频输入。其他模型自己列出并声明能读什么即可。
 - 原有的「Google Gemini」预设走 Google 的 OpenAI 兼容端点，该端点文档里没有视频输入。
 

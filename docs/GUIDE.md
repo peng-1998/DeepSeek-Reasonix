@@ -32,7 +32,7 @@
 - [Two-model collaboration](#two-model-collaboration)
 - [Cross-project task dispatch](#cross-project-task-dispatch)
 - [Letting the model change a setting](#letting-the-model-change-a-setting)
-- [Google Gemini, native (experimental)](#google-gemini-native-experimental)
+- [Google Gemini (native)](#google-gemini-native)
 
 ## Configuration
 
@@ -2701,11 +2701,11 @@ A refusal that a setting would lift ends with `(fix: setting ...)`. The tool can
 - The card shows the whole new value; a value too long to show is refused instead of cut. The change is written to your user file, a project file cannot grant it, and values are checked with the same rules as the Settings screen.
 - At most three proposals are put to you per turn, and none while plan mode is on (the model can still look at settings and point you at one).
 - To remove the tool, set `[tools] setting_tool = false`, or leave `setting` out of an explicit `[tools] enabled` list.
-## Google Gemini, native (experimental)
+## Google Gemini (native)
 
-The `gemini` provider kind speaks Google's Interactions API. It is experimental: it was written from Google's documentation (read 2026-10-17) and has not been run against the real endpoint, so expect rough edges and report them.
+The `gemini` provider kind speaks Google's generateContent API through its streaming method: `POST {base_url}/models/{model}:streamGenerateContent?alt=sse`, with the key in `x-goog-api-key`.
 
-Install the **Google Gemini, native (experimental)** preset, or write the entry yourself:
+Install the **Google Gemini (native)** preset, or write the entry yourself:
 
 ```toml
 [[providers]]
@@ -2716,9 +2716,10 @@ api_key_env = "GEMINI_API_KEY"
 models = ["gemini-3.8-flash"]
 ```
 
-- Every request carries the whole conversation and `store` is false, so the transcript stays yours; Google keeps nothing of it.
-- Thinking runs at the level the entry sets (`/effort`); the preset lists the levels each model documents. Thought summaries are streamed as reasoning, and the thought steps are sent back exactly as received, in order, on the next request.
-- `temperature` and `top_p` are never sent: Google's reference page does not list them for this API.
+- Every request carries the whole conversation as `contents` (one turn per message, one part per text, image, video, function call or function result), so the transcript stays yours; Google keeps nothing of it.
+- System messages lift to `systemInstruction`; tools are sent as `functionDeclarations`, and a tool result comes back as a `functionResponse` in the next user turn, matched by name. The API issues no call id, so Reasonix gives each call one of its own.
+- Thinking runs at the level the entry sets (`/effort`). A 3-era model reads it as `generationConfig.thinkingLevel`; a 2.5-era model reads the same effort as `generationConfig.thinkingConfig.thinkingBudget` (minimal 0, low 1,024, medium 8,192, high 24,576), because each family refuses the other knob. Thought parts are streamed as reasoning, and a signed thought is returned unmodified on the next request.
+- `temperature` is sent in `generationConfig` when you set one. `top_p` is not.
 - The preset lists only models whose own pages were read: `gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.6-flash`, `gemini-3.5-flash-lite` and `gemini-3.1-pro-preview`, all with a 1,048,576-token window, image and video input. Others work if you list them and say what they read.
 - The older **Google Gemini** preset uses Google's OpenAI-compatible endpoint. That endpoint documents no video input.
 

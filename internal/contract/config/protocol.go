@@ -48,7 +48,7 @@ var protocols = []Protocol{
 	{Kind: "anthropic", Answers: AnswersChat, Discovery: "anthropic", ServerWebSearch: true, EffortField: "output_config.effort", EffortUnder: []string{ReasoningProtocolAnthropic}},
 	// No Discovery: Google's model listing shape is not read for this wire yet,
 	// so a Gemini model id is declared rather than probed for.
-	{Kind: "gemini", Answers: AnswersChat, EffortField: "generation_config.thinking_level"},
+	{Kind: "gemini", Answers: AnswersChat, EffortField: "generationConfig.thinkingLevel"},
 	// No Discovery: the decision API has no model listing, so the model id is
 	// declared rather than probed for.
 	{Kind: "typesafe", Answers: AnswersDecision},

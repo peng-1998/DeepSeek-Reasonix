@@ -40,7 +40,7 @@ export const APP: Messages = {
   "app.finds_one_itself_preferring_a": { zh: "自动查找，优先选择原生 bash。本机将选用", en: "Finds one itself, preferring a real bash. On this machine that picks" },
   "app.for_example_wsl_exe_needs": { zh: "例如 wsl.exe 需要 -d <发行版> -- /bin/bash 才会进入 shell。参数按原样传给程序，不经过任何 shell；保存前会带着它们运行一次来验证。", en: "For example wsl.exe needs -d <distro> -- /bin/bash to reach a shell. Arguments are passed to the program as written, through no shell; they are run once to verify before saving." },
   "app.for_security_remote_control_asks": { zh: "为了安全，远程控制在登录满 24 小时或退出登录后需要重新登录。", en: "For security, remote control asks you to sign in again 24 hours after signing in, or after you sign out." },
-  "app.gemini_native_experimental": { zh: "Gemini 原生（实验）", en: "Gemini native (experimental)" },
+  "app.gemini_native": { zh: "Gemini 原生", en: "Gemini native" },
   "app.hand_back_to_the_extension": { zh: "交还给插件", en: "Hand back to the extension" },
   "app.held": { zh: "已暂停", en: "Held" },
   "app.idle": { zh: "空闲", en: "Idle" },

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -15,9 +16,6 @@ import (
 
 const (
 	defaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
-	// thoughtSummaries asks for the summaries that carry the reasoning text a
-	// frontend shows; without it only the final answer comes back.
-	thoughtSummaries = "auto"
 )
 
 func init() {
@@ -38,9 +36,6 @@ func New(cfg provider.Config) (provider.Provider, error) {
 		root = defaultBaseURL
 	}
 	requestURL, _ := cfg.Extra["request_url"].(string)
-	if requestURL = strings.TrimSpace(requestURL); requestURL == "" {
-		requestURL = root + "/interactions"
-	}
 	keyEnv, _ := cfg.Extra["api_key_env"].(string)
 	keySource, _ := cfg.Extra["api_key_source"].(string)
 	effort, _ := cfg.Extra["effort"].(string)
@@ -54,10 +49,22 @@ func New(cfg provider.Config) (provider.Provider, error) {
 	}
 	return &client{
 		name: name, apiKey: cfg.APIKeyResolver(), keyEnv: keyEnv, keySource: keySource,
-		requestURL: requestURL, model: cfg.Model, effort: normalizeLevel(effort), vision: vision,
-		headers: cleanHeaders(headers), maxOutput: maxOutput, http: httpClient, video: newVideoWire(videoProtocol, root),
+		requestURL: streamURL(root, cfg.Model, requestURL), model: cfg.Model,
+		effort: normalizeLevel(effort), vision: vision,
+		headers: cleanHeaders(headers), maxOutput: maxOutput, http: httpClient,
+		video:       newVideoWire(videoProtocol, root),
 		idleTimeout: provider.IdleTimeoutFromExtra(cfg.Extra),
 	}, nil
+}
+
+// streamURL is the generateContent streaming method for one model. Gemini names
+// the method after the model, so the model is part of the path rather than the
+// body, and alt=sse is what makes the answer a stream of JSON objects.
+func streamURL(root, model, override string) string {
+	if override = strings.TrimSpace(override); override != "" {
+		return override
+	}
+	return strings.TrimRight(root, "/") + "/models/" + url.PathEscape(model) + ":streamGenerateContent?alt=sse"
 }
 
 type client struct {
@@ -67,7 +74,7 @@ type client struct {
 	keySource   string
 	requestURL  string
 	model       string
-	effort      string // thinking_level the entry declares; "" = the model's own default
+	effort      string // thinkingLevel the entry declares; "" = the model's own default
 	vision      bool
 	video       *videoWire
 	headers     map[string]string
@@ -75,17 +82,21 @@ type client struct {
 	http        *http.Client
 	idleTimeout time.Duration
 	authed      atomic.Bool
+	// calls numbers the tool calls this process issues: the API names a call, so
+	// the host needs a unique id of its own to pair the result with.
+	calls atomic.Int64
 }
 
 func (c *client) Name() string { return c.name }
 
-// SharedWindowInputPolicy says thought steps replay into the window.
+// SharedWindowInputPolicy says a signed thought replays into the window: it is
+// part of the turn the model issued and must come back with its signature.
 func (c *client) SharedWindowInputPolicy() provider.SharedWindowInputPolicy {
-	return provider.SharedWindowInputPolicy{ReplaysResponsesItems: true}
+	return provider.SharedWindowInputPolicy{ReplaysOrdinaryReasoning: true}
 }
 
-// normalizeLevel keeps a level the reference page lists and drops anything else,
-// so an unknown spelling reaches no wire.
+// normalizeLevel keeps a thinking level the API lists and drops anything else, so
+// an unknown spelling reaches no wire.
 func normalizeLevel(level string) string {
 	switch l := strings.ToLower(strings.TrimSpace(level)); l {
 	case "minimal", "low", "medium", "high":
@@ -153,39 +164,28 @@ func (c *client) Stream(ctx context.Context, req provider.Request) (<-chan provi
 	return out, nil
 }
 
-// buildRequest turns the transport-agnostic request into an Interactions request:
-// system messages lift to system_instruction and everything else becomes a step,
-// in order. Tool results are function_result steps; an assistant turn replays the
-// provider items it was stored with.
+// buildRequest turns the transport-agnostic request into generateContent: system
+// messages lift to systemInstruction, and every other turn becomes one content —
+// user turns with their attachments, model turns with their thoughts and calls,
+// and tool results grouped into the user turn that answers them.
 func (c *client) buildRequest(req provider.Request) request {
+	msgs := provider.SanitizeToolPairing(provider.WithoutVideosAll(req.Messages, provider.VideoNotSentNote))
 	var system []string
-	var steps []any
-	for _, m := range provider.SanitizeToolPairing(provider.WithoutVideosAll(req.Messages, provider.VideoNotSentNote)) {
-		switch m.Role {
-		case provider.RoleSystem:
-			if m.Content != "" {
-				system = append(system, m.Content)
-			}
-		case provider.RoleUser:
-			if blocks := c.userContent(m); len(blocks) > 0 {
-				steps = append(steps, contentStep{Type: "user_input", Content: blocks})
-			}
-		case provider.RoleTool:
-			steps = append(steps, c.toolResult(m))
-		case provider.RoleAssistant:
-			steps = append(steps, assistantSteps(m)...)
+	for _, m := range msgs {
+		if m.Role == provider.RoleSystem && m.Content != "" {
+			system = append(system, m.Content)
 		}
 	}
-	if steps == nil {
-		steps = []any{}
+	r := request{Contents: c.contents(msgs)}
+	if len(system) > 0 {
+		r.SystemInstruction = &instruction{Parts: []part{{Text: strings.Join(system, "\n\n")}}}
 	}
-	r := request{Model: c.model, Input: steps, SystemInstruction: strings.Join(system, "\n\n"), Stream: true}
 	for _, t := range req.Tools {
-		params := t.Parameters
-		if len(params) == 0 {
-			params = json.RawMessage(`{"type":"object","properties":{}}`)
+		if len(r.Tools) == 0 {
+			r.Tools = []toolGroup{{}}
 		}
-		r.Tools = append(r.Tools, tool{Type: "function", Name: t.Name, Description: t.Description, Parameters: params})
+		r.Tools[0].FunctionDeclarations = append(r.Tools[0].FunctionDeclarations,
+			c.functionDeclaration(t.Name, t.Description, t.Parameters))
 	}
 	level := c.effort
 	if o := normalizeLevel(req.EffortOverride); o != "" {
@@ -198,47 +198,149 @@ func (c *client) buildRequest(req provider.Request) request {
 	if maxOut <= 0 {
 		maxOut = provider.AutoOutputBudget(level != "" && level != "minimal", level)
 	}
-	r.GenerationConfig = &genConfig{MaxOutputTokens: maxOut, ThinkingLevel: level}
+	config := &generationConfig{MaxOutputTokens: maxOut, Temperature: req.Temperature}
 	if level != "" {
-		r.GenerationConfig.ThinkingSummaries = thoughtSummaries
+		config.ThinkingConfig = c.thinking(level)
 	}
+	r.GenerationConfig = config
 	return r
 }
 
-func (c *client) userContent(m provider.Message) []content {
-	var blocks []content
+// thinking names the effort the way this model's family accepts it. A 2.5-era
+// model reads a token budget and rejects a level; a 3-era model reads a level and
+// rejects a budget, so the two cannot be sent together or guessed at.
+func (c *client) thinking(level string) *thinkingConfig {
+	config := &thinkingConfig{IncludeThoughts: true}
+	if thinkingBudgetModel(c.model) {
+		budget := thinkingBudgets[level]
+		config.ThinkingBudget = &budget
+		return config
+	}
+	config.ThinkingLevel = level
+	return config
+}
+
+// thinkingBudgetModel reports the families that budget their thinking. Everything
+// newer takes a level, which is also the safer default for a name this build has
+// never seen: a level it does not support is an error the user can read, while a
+// budget on a level-only model fails the same way.
+func thinkingBudgetModel(model string) bool {
+	model = strings.ToLower(model)
+	return !strings.Contains(model, "gemini-3") && !strings.Contains(model, "gemini-4")
+}
+
+// thinkingBudgets maps an effort to the token budget a 2.5-era model documents:
+// minimal turns thinking off where the model allows it, and the rest step up.
+var thinkingBudgets = map[string]int{
+	"minimal": 0,
+	"low":     1024,
+	"medium":  8192,
+	"high":    24576,
+}
+
+// contents turns messages into turns. Consecutive tool results share one user
+// turn: a functionResponse answers a call of the model turn before it, and
+// Gemini reads the pair together.
+func (c *client) contents(msgs []provider.Message) []content {
+	var out []content
+	var results []part
+	flush := func() {
+		if len(results) > 0 {
+			out = append(out, content{Role: "user", Parts: results})
+			results = nil
+		}
+	}
+	for _, m := range msgs {
+		switch m.Role {
+		case provider.RoleUser:
+			flush()
+			if parts := c.userParts(m); len(parts) > 0 {
+				out = append(out, content{Role: "user", Parts: parts})
+			}
+		case provider.RoleAssistant:
+			flush()
+			if parts := c.assistantParts(m); len(parts) > 0 {
+				out = append(out, content{Role: "model", Parts: parts})
+			}
+		case provider.RoleTool:
+			results = append(results, c.toolPart(m))
+		}
+	}
+	flush()
+	return out
+}
+
+func (c *client) userParts(m provider.Message) []part {
+	var parts []part
 	if m.Content != "" {
-		blocks = append(blocks, content{Type: "text", Text: m.Content})
+		parts = append(parts, part{Text: m.Content})
 	}
 	for _, v := range m.VideoParts {
 		if c.video != nil && c.video.protocol == provider.VideoProtocolGeminiInline && v.MIME != "" {
-			blocks = append(blocks, content{Type: "video", Data: v.URL, MimeType: v.MIME})
-		} else {
-			blocks = append(blocks, content{Type: "video", URI: v.URL, MimeType: v.MIME})
+			parts = append(parts, part{InlineData: &blob{MIMEType: v.MIME, Data: v.URL}})
+			continue
 		}
+		parts = append(parts, part{FileData: &fileData{MIMEType: v.MIME, FileURI: v.URL}})
 	}
 	if c.vision {
 		for _, url := range m.Images {
 			if mt, data, ok := provider.ParseImageDataURL(url); ok {
-				blocks = append(blocks, content{Type: "image", Data: data, MimeType: mt})
+				parts = append(parts, part{InlineData: &blob{MIMEType: mt, Data: data}})
 			}
 		}
 	}
-	return blocks
+	return parts
 }
 
-func (c *client) toolResult(m provider.Message) functionResultStep {
+// assistantParts replays a model turn as the parts it was made of. A signed
+// thought is returned on the part that issued it; when the reasoning text was not
+// kept, the signature rides the first call, which is the part the API attached it
+// to in a function-calling turn.
+func (c *client) assistantParts(m provider.Message) []part {
+	var parts []part
+	sig := strings.TrimSpace(m.ReasoningSignature)
+	if thought := strings.TrimSpace(m.ReasoningContent); thought != "" && sig != "" {
+		parts = append(parts, part{Text: thought, Thought: true, ThoughtSignature: sig})
+		sig = ""
+	}
+	if m.Content != "" {
+		answer := part{Text: m.Content}
+		if len(m.ToolCalls) == 0 && sig != "" {
+			answer.ThoughtSignature, sig = sig, ""
+		}
+		parts = append(parts, answer)
+	}
+	for i, tc := range m.ToolCalls {
+		call := part{FunctionCall: &functionCall{Name: tc.Name, Args: argumentsObject(tc.Arguments)}}
+		if i == 0 && sig != "" {
+			call.ThoughtSignature, sig = sig, ""
+		}
+		parts = append(parts, call)
+	}
+	return parts
+}
+
+// toolPart is one function response. Gemini matches it to the call by name, so
+// the name is the whole identity; an error is a key of the response object, not a
+// separate shape.
+func (c *client) toolPart(m provider.Message) part {
 	text := m.Content
 	if text == "" {
 		text = "(no output)"
 	}
-	result := []content{{Type: "text", Text: text}}
-	if c.vision {
-		for _, url := range m.Images {
-			if mt, data, ok := provider.ParseImageDataURL(url); ok {
-				result = append(result, content{Type: "image", Data: data, MimeType: mt})
-			}
-		}
+	response := map[string]any{"result": text}
+	if m.ToolFailure != nil {
+		response = map[string]any{"error": text}
 	}
-	return functionResultStep{Type: "function_result", CallID: m.ToolCallID, Name: m.Name, IsError: m.ToolFailure != nil, Result: result}
+	return part{FunctionResponse: &functionResponse{Name: m.Name, Response: response}}
+}
+
+// argumentsObject is the arguments a functionCall part needs: a JSON object.
+func argumentsObject(args string) json.RawMessage {
+	args = strings.TrimSpace(args)
+	var obj map[string]json.RawMessage
+	if args == "" || json.Unmarshal([]byte(args), &obj) != nil || obj == nil {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(args)
 }

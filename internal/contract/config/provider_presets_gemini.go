@@ -2,8 +2,7 @@ package config
 
 // The native preset lists only models whose own pages were read on 2026-10-17
 // (https://ai.google.dev/gemini-api/docs/models/<model>), with the thinking levels
-// from https://ai.google.dev/gemini-api/docs/thinking. Experimental: not run
-// against the real endpoint.
+// from https://ai.google.dev/gemini-api/docs/thinking.
 const geminiNativeWindow = 1_048_576
 
 var geminiNativeModels = []string{"gemini-3.8-flash", "gemini-4-argon", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-pro-preview"}
@@ -12,8 +11,8 @@ var geminiNativePresets = []ProviderPreset{
 	{
 		ID:          "gemini-native",
 		Vendor:      "google",
-		Label:       "Google Gemini, native (experimental)",
-		Description: "Google's Gemini API through its Interactions API, with native video. Experimental: built from Google's documentation and not yet run against the real endpoint.",
+		Label:       "Google Gemini (native)",
+		Description: "Google's Gemini API: streaming generateContent, thinking levels, images and native video.",
 		KeyEnv:      "GEMINI_API_KEY",
 		Entries: []ProviderEntry{{
 			Name:          "gemini-native",

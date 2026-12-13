@@ -1,10 +1,17 @@
-// Package gemini speaks Google's Interactions API (POST {base}/interactions) with
-// a hand-written net/http client, stateless: every request carries the whole
-// conversation and store is false, so the transcript stays Reasonix's own.
+// Package gemini speaks Google's generateContent API through its streaming
+// method (POST {base}/models/{model}:streamGenerateContent?alt=sse) with a
+// hand-written net/http client, stateless: every request carries the whole
+// conversation, so the transcript stays Reasonix's own.
 //
-// Thinking arrives as thought steps whose signatures must be sent back exactly
-// as received; the adapter keeps every thought, model_output and function_call
-// step of a turn as an opaque provider item and replays them verbatim while the
-// message still matches them. Temperature and top_p are not sent: the reference
-// page does not list them in generation_config.
+// A request is a list of turns (contents), each a list of parts: text, an
+// attachment as inlineData or fileData, a functionCall, or a functionResponse.
+// System messages lift to systemInstruction, tools become functionDeclarations,
+// and the effort an entry declares becomes thinkingConfig.thinkingLevel.
+//
+// Thinking arrives as parts marked thought, carrying a thoughtSignature that must
+// be returned unmodified on a later request; the adapter stores the signature on
+// the assistant message and puts it back on the first call of the replayed turn.
+// The API identifies a tool call by its name and its place in the turn rather
+// than by an id, so the adapter issues an id of its own and matches the result
+// back by name.
 package gemini

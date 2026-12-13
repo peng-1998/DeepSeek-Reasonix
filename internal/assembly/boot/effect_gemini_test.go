@@ -2,7 +2,6 @@ package boot
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,15 +15,16 @@ import (
 	"reasonix/internal/contract/event"
 )
 
-// geminiServer answers the Interactions API with one thought and one answer, and
-// records what each request carried. The wire is built from Google's documentation
-// (https://ai.google.dev/gemini-api/docs/interactions/streaming, read 2026-10-17)
-// and was not run against the real endpoint.
+// geminiServer answers the streaming generateContent method with one thought and
+// one answer, and records what each request carried.
+// https://ai.google.dev/api/generate-content#method:-models.streamgeneratecontent
+// (read 2026-10-17).
 type geminiServer struct {
 	mu      sync.Mutex
 	bodies  []string
 	headers []http.Header
 	paths   []string
+	queries []string
 }
 
 func (g *geminiServer) handler(w http.ResponseWriter, r *http.Request) {
@@ -33,28 +33,18 @@ func (g *geminiServer) handler(w http.ResponseWriter, r *http.Request) {
 	g.bodies = append(g.bodies, string(b))
 	g.headers = append(g.headers, r.Header.Clone())
 	g.paths = append(g.paths, r.URL.Path)
+	g.queries = append(g.queries, r.URL.RawQuery)
 	n := len(g.bodies)
 	g.mu.Unlock()
 	w.Header().Set("Content-Type", "text/event-stream")
-	events := []string{
-		`{"event_type":"interaction.created","interaction":{"id":"i","status":"in_progress"}}`,
-		`{"event_type":"step.start","index":0,"step":{"type":"thought"}}`,
-		fmt.Sprintf(`{"event_type":"step.delta","index":0,"delta":{"type":"thought_summary","content":{"type":"text","text":"thinking %d"}}}`, n),
-		fmt.Sprintf(`{"event_type":"step.delta","index":0,"delta":{"type":"thought_signature","signature":"SIG-%d"}}`, n),
-		`{"event_type":"step.stop","index":0}`,
-		`{"event_type":"step.start","index":1,"step":{"type":"model_output"}}`,
-		fmt.Sprintf(`{"event_type":"step.delta","index":1,"delta":{"type":"text","text":"answer %d"}}`, n),
-		`{"event_type":"step.stop","index":1}`,
-		`{"event_type":"interaction.completed","interaction":{"id":"i","status":"completed","usage":{"total_tokens":30,"total_input_tokens":10,"total_output_tokens":5,"total_thought_tokens":15,"total_cached_tokens":4}}}`,
+	chunks := []string{
+		fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":"thinking %d","thought":true,"thoughtSignature":"SIG-%d"}]},"index":0}]}`, n, n),
+		fmt.Sprintf(`{"candidates":[{"content":{"role":"model","parts":[{"text":"answer %d"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"thoughtsTokenCount":15,"cachedContentTokenCount":4,"totalTokenCount":30}}`, n),
 	}
-	for _, e := range events {
-		var probe struct {
-			EventType string `json:"event_type"`
-		}
-		_ = json.Unmarshal([]byte(e), &probe)
-		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", probe.EventType, e)
+	for _, c := range chunks {
+		fmt.Fprintf(w, "data: %s\n\n", c)
 	}
-	fmt.Fprint(w, "event: done\ndata: [DONE]\n\n")
+	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
 // A thought the model produced rides the next request exactly as it came, in
@@ -93,8 +83,8 @@ api_key_env = "GEMINI_EFFECT_KEY"
 		t.Fatalf("%d requests, want 2", len(g.bodies))
 	}
 	for i, p := range g.paths {
-		if p != "/v1beta/interactions" || g.headers[i].Get("x-goog-api-key") != "k-effect" {
-			t.Fatalf("request %d: path=%q key=%q headers=%v", i, p, g.headers[i].Get("x-goog-api-key"), g.headers[i])
+		if p != "/v1beta/models/gemini-3.8-flash:streamGenerateContent" || g.queries[i] != "alt=sse" || g.headers[i].Get("x-goog-api-key") != "k-effect" {
+			t.Fatalf("request %d: path=%q query=%q key=%q headers=%v", i, p, g.queries[i], g.headers[i].Get("x-goog-api-key"), g.headers[i])
 		}
 	}
 	first, second := g.bodies[0], g.bodies[1]
@@ -103,15 +93,13 @@ api_key_env = "GEMINI_EFFECT_KEY"
 			t.Fatalf("a sampling parameter reached the wire: %s", first)
 		}
 	}
-	for _, want := range []string{`"store":false`, `"stream":true`, `"system_instruction":"BASE`, `"type":"user_input"`, `"type":"function"`} {
+	for _, want := range []string{`"systemInstruction":{"parts":[{"text":"BASE`, `"role":"user"`, `"functionDeclarations"`} {
 		if !strings.Contains(first, want) {
 			t.Fatalf("the first request lacks %s:\n%.600s", want, first)
 		}
 	}
-	replay := `{"type":"thought","summary":[{"type":"text","text":"thinking 1"}],"signature":"SIG-1"},` +
-		`{"type":"model_output","content":[{"type":"text","text":"answer 1"}]},` +
-		`{"type":"user_input","content":[`
+	replay := `{"role":"model","parts":[{"text":"thinking 1","thought":true,"thoughtSignature":"SIG-1"},{"text":"answer 1"}]}`
 	if !strings.Contains(second, replay) || !strings.Contains(second, "second question") {
-		t.Fatalf("the first turn did not come back verbatim and in order:\n%s", second)
+		t.Fatalf("the first turn did not come back as the parts it was made of:\n%s", second)
 	}
 }
